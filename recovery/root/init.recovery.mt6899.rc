@@ -24,11 +24,14 @@ on fs
     chmod 0660 /dev/tee0
     chmod 0660 /dev/teepriv0
     chmod 0660 /dev/rpmb0
+    chmod 0660 /dev/mmcblk0rpmb
     chmod 0660 /dev/0:0:0:49476
     chmod 0660 /dev/ufs-bsg0
+    chmod 0660 /dev/nq-nci
     chmod 0660 /dev/p73
     chmod 0660 /dev/tms_ese
     chmod 0666 /sys/nfc/chip_name
+    chmod 0666 /dev/kmsg
 
     # Load touchscreen drivers dynamically (fast path stock .ko, fallback to ROM vendor_dlkm)
     start load-touch
