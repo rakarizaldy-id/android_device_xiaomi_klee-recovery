@@ -1,0 +1,134 @@
+# Clean YARP hardware & crypto init for POCO X8 Pro / Redmi Turbo 5 (klee, MT6899)
+
+on init
+    setprop sys.usb.configfs 1
+    setprop sys.usb.controller "11201000.usb0"
+    setprop ro.hardware.gatekeeper mitee
+
+    # Set comfortable initial backlight brightness
+    write /sys/class/leds/lcd-backlight/brightness 1024
+
+on fs
+    # Wait for UFS bootdevice and create stable symlink
+    wait /dev/block/platform/soc/112b0000.ufshci
+    symlink /dev/block/platform/soc/112b0000.ufshci /dev/block/bootdevice
+
+    # Mount /mnt/vendor/persist for MiTEE secure storage before starting tee-supplicant
+    mkdir /mnt/vendor 0755 root root
+    mkdir /mnt/vendor/persist 0755 root root
+    mount ext4 /dev/block/by-name/persist /mnt/vendor/persist noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc
+    mkdir /mnt/vendor/persist/data 0755 root root
+    mkdir /mnt/vendor/persist/fdsd 0755 root root
+
+    # MiTEE, RPMB, and NXP/TMS eSE device node permissions
+    chmod 0660 /dev/tee0
+    chmod 0660 /dev/teepriv0
+    chmod 0660 /dev/rpmb0
+    chmod 0660 /dev/0:0:0:49476
+    chmod 0660 /dev/ufs-bsg0
+    chmod 0660 /dev/p73
+    chmod 0660 /dev/tms_ese
+    chmod 0666 /sys/nfc/chip_name
+
+    # Load touchscreen drivers dynamically (fast path stock .ko, fallback to ROM vendor_dlkm)
+    start load-touch
+
+    # Start core hardware services early
+    start vendor.boot-default
+    start vendor.tee-supplicant
+    setprop vendor.teefs_state ready
+    start vendor.secure_element_hal_service
+    start prepare-crypto
+
+on boot
+    # Map preloader_raw_a / preloader_raw_b for A/B OTA flashing
+    exec u:r:recovery:s0 root root -- /system/bin/mtk_plpath_utils
+    start health-hal-2-1
+    setprop sys.usb.config mtp,adb
+
+# Wait until prepare-crypto.sh syncs the installed ROM's security patch & release props
+# before launching KeyMint / Gatekeeper / StrongBox / Weaver HALs.
+on property:crypto.ready=1
+    start vendor.keymint-mitee
+    start vendor.gatekeeper_mitee
+    start vendor.keymint-strongbox
+    start vendor.weaver_nxp
+
+# Stock MTK AIDL BootControl recovery HAL
+service vendor.boot-default /system/bin/hw/android.hardware.boot-service.mtk_recovery
+    class early_hal
+    user root
+    group root
+    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    seclabel u:r:recovery:s0
+
+# MiTEE supplicant (loads TAs from /vendor/mitee/ta and accesses RPMB + persist)
+service vendor.tee-supplicant /vendor/bin/tee-supplicant
+    class core
+    user root
+    group root
+    capabilities SYS_RAWIO
+    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    seclabel u:r:recovery:s0
+
+# Xiaomi Secure Element AIDL HAL (ISecureElement/eSE1 -> feeds YARP native se_omapi)
+service vendor.secure_element_hal_service /vendor/bin/hw/vendor.xiaomi.hardware.secure_element-service
+    class early_hal
+    user root
+    group root
+    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    seclabel u:r:recovery:s0
+
+# Dynamic touchscreen loader (stock GKI 6.6 + custom kernel / HyperOS 4 / ROM port fallback)
+service load-touch /system/bin/load-touch.sh
+    class core
+    oneshot
+    user root
+    group root
+    seclabel u:r:recovery:s0
+
+# Dynamic ROM property reader for forward-compatible decryption (HOS3, HOS4, A17 ROMs)
+service prepare-crypto /system/bin/prepare-crypto.sh
+    class core
+    oneshot
+    user root
+    group root
+    seclabel u:r:recovery:s0
+
+# MiTEE KeyMint 3.0 HAL (IKeyMintDevice/default + ISharedSecret/default + ISecureClock/default)
+service vendor.keymint-mitee /vendor/bin/hw/android.hardware.security.keymint@3.0-service.mitee
+    class core
+    disabled
+    user root
+    group root
+    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    seclabel u:r:recovery:s0
+
+# MiTEE Gatekeeper AIDL HAL (IGatekeeper/default)
+service vendor.gatekeeper_mitee /vendor/bin/hw/android.hardware.gatekeeper-service.mitee
+    class core
+    disabled
+    user root
+    group root
+    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    seclabel u:r:recovery:s0
+
+# NXP StrongBox KeyMint 3.0 HAL (IKeyMintDevice/strongbox via eSE/OMAPI)
+service vendor.keymint-strongbox /vendor/bin/hw/android.hardware.security.keymint-service.strongbox.nxp
+    class core
+    disabled
+    user root
+    group root
+    capabilities SYS_ADMIN SYS_NICE WAKE_ALARM
+    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    seclabel u:r:recovery:s0
+
+# NXP Weaver AIDL HAL (IWeaver/default via eSE/OMAPI for PIN/pattern/password throttling)
+service vendor.weaver_nxp /vendor/bin/hw/android.hardware.weaver-service.nxp
+    class core
+    disabled
+    user root
+    group root
+    capabilities WAKE_ALARM
+    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    seclabel u:r:recovery:s0
