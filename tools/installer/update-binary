@@ -1,0 +1,128 @@
+#!/sbin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Universal flashable YARP Recovery installer for POCO X8 Pro / Redmi Turbo 5 (klee).
+# Preserves the installed ROM's exact DTB, kernel modules, bootconfig, and fstab
+# (HyperOS 3/4, AOSP, Android 17, ColorOS, OriginOS, OneUI, Flyme, or custom kernel)
+# while stripping MIUI recovery bloat + AVB flags and injecting YARP RECOVERY.
+
+export PATH="/sbin:/system/bin:/vendor/bin:$PATH"
+OUTFD="$2"
+ZIPFILE="$3"
+
+ui_print() {
+    if [ -n "$OUTFD" ] && [ -e "/proc/self/fd/$OUTFD" ]; then
+        printf 'ui_print %s\nui_print\n' "$1" > "/proc/self/fd/$OUTFD"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+abort() {
+    ui_print "! ERROR: $1"
+    rm -rf "$WORK" 2>/dev/null
+    exit 1
+}
+
+WORK="/tmp/yarp-klee-installer"
+rm -rf "$WORK"
+mkdir -p "$WORK" || abort "Failed to create working directory $WORK"
+
+ui_print "========================================="
+ui_print "  YARP Recovery Universal Installer"
+ui_print "  POCO X8 Pro / Redmi Turbo 5 (klee)"
+ui_print "========================================="
+
+ARCH="$(uname -m 2>/dev/null)"
+[ "$ARCH" = "aarch64" ] || abort "Unsupported architecture: $ARCH (expected aarch64)"
+
+# Verify device has vendor_boot partition(s)
+if [ -e /dev/block/by-name/vendor_boot_a ] || [ -e /dev/block/by-name/vendor_boot_b ]; then
+    SLOTS="_a _b"
+elif [ -e /dev/block/by-name/vendor_boot ]; then
+    SLOTS="none"
+else
+    abort "Could not find /dev/block/by-name/vendor_boot* block device"
+fi
+
+# Extract installer payload
+ui_print "- Extracting YARP recovery fragment and repacker..."
+unzip -o "$ZIPFILE" "bin/yarp_vb_repack" "yarp-klee-recovery-fragment.cpio.lz4" -d "$WORK" >/dev/null 2>&1 \
+    || abort "Failed to unzip installer payload"
+
+REPACK="$WORK/bin/yarp_vb_repack"
+FRAG="$WORK/yarp-klee-recovery-fragment.cpio.lz4"
+[ -f "$REPACK" ] || abort "Missing bin/yarp_vb_repack"
+[ -s "$FRAG" ] || abort "Missing yarp-klee-recovery-fragment.cpio.lz4"
+chmod 0755 "$REPACK"
+
+ACTIVE_SLOT="$(getprop ro.boot.slot_suffix 2>/dev/null)"
+ui_print "- Active slot: ${ACTIVE_SLOT:-unknown}"
+
+PATCHED=0
+for slot in $SLOTS; do
+    if [ "$slot" = "none" ]; then
+        DEV="/dev/block/by-name/vendor_boot"
+        LABEL="vendor_boot"
+    else
+        DEV="/dev/block/by-name/vendor_boot${slot}"
+        LABEL="vendor_boot${slot}"
+    fi
+
+    [ -e "$DEV" ] || continue
+    ui_print "- Reading $LABEL..."
+
+    IN_IMG="$WORK/in_${LABEL}.img"
+    OUT_IMG="$WORK/out_${LABEL}.img"
+    dd if="$DEV" of="$IN_IMG" bs=1048576 2>/dev/null || abort "Failed to read $DEV"
+
+    # Skip blank/unpopulated inactive slot cleanly
+    MAGIC="$(dd if="$IN_IMG" bs=8 count=1 2>/dev/null)"
+    if [ "$MAGIC" != "VNDRBOOT" ]; then
+        ui_print "  Skipping $LABEL (no VNDRBOOT header found)"
+        rm -f "$IN_IMG"
+        continue
+    fi
+
+    # Save one-time safety backup on internal storage if decrypted & mounted
+    if [ -d /data/media/0 ] && [ -w /data/media/0 ]; then
+        BK_DIR="/data/media/0/YARP_backup"
+        mkdir -p "$BK_DIR" 2>/dev/null
+        if [ ! -f "$BK_DIR/pre_yarp_${LABEL}.img" ]; then
+            cp -f "$IN_IMG" "$BK_DIR/pre_yarp_${LABEL}.img" 2>/dev/null && \
+                ui_print "  Saved backup: /sdcard/YARP_backup/pre_yarp_${LABEL}.img"
+        fi
+    fi
+
+    ui_print "- Repacking $LABEL (preserving ROM DTB, modules & fstab)..."
+    LOG="$WORK/repack_${LABEL}.log"
+    if ! "$REPACK" "$IN_IMG" "$FRAG" "$OUT_IMG" >"$LOG" 2>&1; then
+        while IFS= read -r ln; do
+            ui_print "  $ln"
+        done < "$LOG"
+        abort "Repack failed for $LABEL (original partition untouched)"
+    fi
+    while IFS= read -r ln; do
+        ui_print "  $ln"
+    done < "$LOG"
+
+    IN_SZ="$(wc -c < "$IN_IMG" | tr -dc '0-9')"
+    OUT_SZ="$(wc -c < "$OUT_IMG" | tr -dc '0-9')"
+    [ -n "$OUT_SZ" ] && [ "$OUT_SZ" = "$IN_SZ" ] \
+        || abort "Size mismatch on $LABEL (in=$IN_SZ, out=$OUT_SZ)"
+
+    ui_print "- Flashing repacked $LABEL..."
+    dd if="$OUT_IMG" of="$DEV" bs=1048576 2>/dev/null || abort "Failed to write $DEV"
+    sync
+
+    rm -f "$IN_IMG" "$OUT_IMG" "$LOG"
+    PATCHED=$((PATCHED + 1))
+done
+
+[ "$PATCHED" -gt 0 ] || abort "No valid vendor_boot v4 slot was patched"
+
+rm -rf "$WORK"
+ui_print "========================================="
+ui_print "  Done! Patched $PATCHED vendor_boot slot(s)."
+ui_print "  You can now reboot to system or recovery."
+ui_print "========================================="
+exit 0
