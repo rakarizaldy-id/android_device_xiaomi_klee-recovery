@@ -98,12 +98,6 @@ PRODUCT_PACKAGES += \
     update_engine_sideload \
     update_verifier
 
-# AOSP Health HAL for recovery battery reporting
-PRODUCT_PACKAGES += \
-    android.hardware.health@2.1-impl \
-    android.hardware.health@2.1-impl.recovery \
-    android.hardware.health@2.1-service
-
 # Properties (display density, Virtual A/B, recovery USB IDs from stock vendor/build.prop)
 PRODUCT_PROPERTY_OVERRIDES += \
     ro.sf.lcd_density=480 \
