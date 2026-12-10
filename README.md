@@ -1,6 +1,6 @@
 # YARP Recovery — POCO X8 Pro / Redmi Turbo 5 (`klee`)
 
-[![Build YARP Recovery](https://github.com/rakarizaldy-id/yarp_device_xiaomi_klee/actions/workflows/build.yml/badge.svg)](https://github.com/rakarizaldy-id/yarp_device_xiaomi_klee/actions/workflows/build.yml)
+[![Build YARP Recovery](https://github.com/rakarizaldy-id/android_device_xiaomi_klee-recovery/actions/workflows/build.yml/badge.svg)](https://github.com/rakarizaldy-id/android_device_xiaomi_klee-recovery/actions/workflows/build.yml)
 ![Android](https://img.shields.io/badge/Android-16%20(twrp--16.0)-blue)
 ![License](https://img.shields.io/badge/License-Apache--2.0-green)
 
