@@ -1,0 +1,18 @@
+# TWRP/YARP partition flags for POCO X8 Pro (klee)
+/boot           emmc    /dev/block/by-name/boot             flags=display="Boot";backup=1;flashimg=1;slotselect
+/init_boot      emmc    /dev/block/by-name/init_boot        flags=display="Init Boot";backup=1;flashimg=1;slotselect
+/vendor_boot    emmc    /dev/block/by-name/vendor_boot      flags=display="Vendor Boot (Recovery)";backup=1;flashimg=1;slotselect
+/dtbo           emmc    /dev/block/by-name/dtbo             flags=display="DTBO";backup=1;flashimg=1;slotselect
+/vbmeta         emmc    /dev/block/by-name/vbmeta           flags=display="VBMeta";backup=1;flashimg=1;slotselect
+/vbmeta_system  emmc    /dev/block/by-name/vbmeta_system    flags=display="VBMeta System";backup=1;flashimg=1;slotselect
+/vbmeta_vendor  emmc    /dev/block/by-name/vbmeta_vendor    flags=display="VBMeta Vendor";backup=1;flashimg=1;slotselect
+/metadata       f2fs    /dev/block/by-name/metadata         flags=display="Metadata"
+/persist        ext4    /dev/block/by-name/persist          flags=display="Persist";backup=1
+/persist_image  emmc    /dev/block/by-name/persist          flags=display="Persist Image";backup=1;flashimg=1
+/nvram          emmc    /dev/block/by-name/nvram            flags=display="NVRAM";backup=1
+/nvdata         ext4    /dev/block/by-name/nvdata           flags=display="NVData";backup=1
+/nvcfg          ext4    /dev/block/by-name/nvcfg            flags=display="NVCfg";backup=1
+/protect_f      ext4    /dev/block/by-name/protect1         flags=display="Protect1";backup=1
+/protect_s      ext4    /dev/block/by-name/protect2         flags=display="Protect2";backup=1
+/logo           emmc    /dev/block/by-name/logo             flags=display="Logo";backup=1;flashimg=1
+/usb_otg        auto    /dev/block/sdg1 /dev/block/sdg      flags=display="USB-OTG";storage;wipeingui;removable;fsflags="utf8"

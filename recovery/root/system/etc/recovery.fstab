@@ -1,0 +1,76 @@
+# Clean YARP recovery.fstab for POCO X8 Pro / Redmi Turbo 5 (klee, MT6899)
+# Derived from stock OS3.0.305.0.WPJIDXM first_stage_ramdisk/fstab.mt6899
+
+# Logical partitions (inside super, Virtual A/B)
+system          /system             erofs   ro                                                  wait,slotselect,logical
+system          /system             ext4    ro                                                  wait,slotselect,logical
+system_ext      /system_ext         erofs   ro                                                  wait,slotselect,logical
+system_ext      /system_ext         ext4    ro                                                  wait,slotselect,logical
+product         /product            erofs   ro                                                  wait,slotselect,logical
+product         /product            ext4    ro                                                  wait,slotselect,logical
+vendor          /vendor             erofs   ro                                                  wait,slotselect,logical
+vendor          /vendor             ext4    ro                                                  wait,slotselect,logical
+odm             /odm                erofs   ro                                                  wait,slotselect,logical
+odm             /odm                ext4    ro                                                  wait,slotselect,logical
+vendor_dlkm     /vendor_dlkm        erofs   ro                                                  wait,slotselect,logical
+vendor_dlkm     /vendor_dlkm        ext4    ro                                                  wait,slotselect,logical
+odm_dlkm        /odm_dlkm           erofs   ro                                                  wait,slotselect,logical
+odm_dlkm        /odm_dlkm           ext4    ro                                                  wait,slotselect,logical
+system_dlkm     /system_dlkm        erofs   ro                                                  wait,slotselect,logical
+system_dlkm     /system_dlkm        ext4    ro                                                  wait,slotselect,logical
+mi_ext          /mnt/vendor/mi_ext  erofs   ro                                                  wait,slotselect,logical,nofail
+mi_ext          /mnt/vendor/mi_ext  ext4    ro                                                  wait,slotselect,logical,nofail
+
+# Optional OEM ROM port logical partitions (silently skipped when absent in super)
+my_product      /my_product         erofs   ro                                                  wait,slotselect,logical,nofail
+my_product      /my_product         ext4    ro                                                  wait,slotselect,logical,nofail
+my_stock        /my_stock           erofs   ro                                                  wait,slotselect,logical,nofail
+my_stock        /my_stock           ext4    ro                                                  wait,slotselect,logical,nofail
+my_heytap       /my_heytap          erofs   ro                                                  wait,slotselect,logical,nofail
+my_heytap       /my_heytap          ext4    ro                                                  wait,slotselect,logical,nofail
+my_bigball      /my_bigball         erofs   ro                                                  wait,slotselect,logical,nofail
+my_bigball      /my_bigball         ext4    ro                                                  wait,slotselect,logical,nofail
+my_carrier      /my_carrier         erofs   ro                                                  wait,slotselect,logical,nofail
+my_carrier      /my_carrier         ext4    ro                                                  wait,slotselect,logical,nofail
+my_region       /my_region          erofs   ro                                                  wait,slotselect,logical,nofail
+my_region       /my_region          ext4    ro                                                  wait,slotselect,logical,nofail
+my_engineering  /my_engineering     erofs   ro                                                  wait,slotselect,logical,nofail
+my_engineering  /my_engineering     ext4    ro                                                  wait,slotselect,logical,nofail
+my_company      /my_company         erofs   ro                                                  wait,slotselect,logical,nofail
+my_company      /my_company         ext4    ro                                                  wait,slotselect,logical,nofail
+my_preload      /my_preload         erofs   ro                                                  wait,slotselect,logical,nofail
+my_preload      /my_preload         ext4    ro                                                  wait,slotselect,logical,nofail
+my_manifest     /my_manifest        erofs   ro                                                  wait,slotselect,logical,nofail
+my_manifest     /my_manifest        ext4    ro                                                  wait,slotselect,logical,nofail
+vgc             /vgc                erofs   ro                                                  wait,slotselect,logical,nofail
+vgc             /vgc                ext4    ro                                                  wait,slotselect,logical,nofail
+optics          /optics             erofs   ro                                                  wait,slotselect,logical,nofail
+optics          /optics             ext4    ro                                                  wait,slotselect,logical,nofail
+prism           /prism              erofs   ro                                                  wait,slotselect,logical,nofail
+prism           /prism              ext4    ro                                                  wait,slotselect,logical,nofail
+
+# Metadata & Encrypted Userdata (F2FS + FBE v2 inlinecrypt + metadata encryption)
+/dev/block/by-name/metadata     /metadata               f2fs    noatime,nosuid,nodev,discard                                                    wait,check,formattable,first_stage_mount
+/dev/block/by-name/userdata     /data                   f2fs    noatime,nosuid,nodev,discard,noflush_merge,fsync_mode=nobarrier,reserve_root=134217,resgid=1065,gc_merge,atgc,age_extent_cache,inlinecrypt  wait,check,formattable,quota,reservedsize=128m,checkpoint=fs,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized,keydirectory=/metadata/vold/metadata_encryption,fsverity
+
+# Vendor / Persist / NVRAM partitions
+/dev/block/by-name/persist      /mnt/vendor/persist     ext4    noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc                        wait,check,formattable
+/dev/block/by-name/protect1     /mnt/vendor/protect_f   ext4    noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc                        wait,check,formattable
+/dev/block/by-name/protect2     /mnt/vendor/protect_s   ext4    noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc                        wait,check,formattable
+/dev/block/by-name/nvdata       /mnt/vendor/nvdata      ext4    noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc                        wait,check,formattable
+/dev/block/by-name/nvcfg        /mnt/vendor/nvcfg       ext4    noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc                        wait,check,formattable
+
+# Raw / Flashable Partitions
+/dev/block/by-name/boot         /boot                   emmc    defaults                                                                        slotselect
+/dev/block/by-name/init_boot    /init_boot              emmc    defaults                                                                        slotselect
+/dev/block/by-name/vendor_boot  /vendor_boot            emmc    defaults                                                                        slotselect
+/dev/block/by-name/dtbo         /dtbo                   emmc    defaults                                                                        slotselect
+/dev/block/by-name/vbmeta       /vbmeta                 emmc    defaults                                                                        slotselect
+/dev/block/by-name/vbmeta_system /vbmeta_system         emmc    defaults                                                                        slotselect
+/dev/block/by-name/vbmeta_vendor /vbmeta_vendor         emmc    defaults                                                                        slotselect
+/dev/block/by-name/misc         /misc                   emmc    defaults                                                                        defaults
+/dev/block/by-name/para         /para                   emmc    defaults                                                                        defaults
+/dev/block/by-name/frp          /persistent             emmc    defaults                                                                        defaults
+/dev/block/by-name/nvram        /nvram                  emmc    defaults                                                                        defaults
+/dev/block/by-name/proinfo      /proinfo                emmc    defaults                                                                        defaults
+/dev/block/by-name/logo         /logo                   emmc    defaults                                                                        defaults
