@@ -22,18 +22,24 @@ while [ ! -e "$SYSTEM_DEV" ] || [ ! -e "$VENDOR_DEV" ]; do
         VENDOR_DEV="/dev/block/mapper/vendor"
         break
     fi
-    if [ $i -ge 60 ]; then
+    if [ $i -ge 40 ]; then
         log_msg "Timed out waiting for mapper devices (slot=$SLOT); falling back to build defaults"
         setprop crypto.ready 1
         exit 0
     fi
-    sleep 0.5
+    sleep 0.2
     i=$((i + 1))
 done
 
+mount_ro() {
+    mount -t erofs -o ro "$1" "$2" 2>/dev/null || \
+    mount -t ext4 -o ro "$1" "$2" 2>/dev/null || \
+    mount -o ro "$1" "$2" 2>/dev/null
+}
+
 mkdir -p "$TMP_MNT/system" "$TMP_MNT/vendor"
-if ! mount -o ro "$SYSTEM_DEV" "$TMP_MNT/system" || \
-   ! mount -o ro "$VENDOR_DEV" "$TMP_MNT/vendor"; then
+if ! mount_ro "$SYSTEM_DEV" "$TMP_MNT/system" || \
+   ! mount_ro "$VENDOR_DEV" "$TMP_MNT/vendor"; then
     log_msg "Read-only mount of $SYSTEM_DEV / $VENDOR_DEV failed; falling back"
     umount "$TMP_MNT/system" 2>/dev/null
     umount "$TMP_MNT/vendor" 2>/dev/null
