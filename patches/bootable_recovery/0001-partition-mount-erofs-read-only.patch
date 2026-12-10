@@ -1,0 +1,22 @@
+From: POCO X8 Pro YARP Tree <klee-yarp@local>
+Subject: [PATCH] partition: mount erofs read-only
+
+EROFS is a read-only filesystem; attempting a read-write mount fails with
+EACCES on logical dm devices (system, vendor, odm, product, mi_ext on klee).
+
+---
+ partition.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/partition.cpp b/partition.cpp
+--- a/partition.cpp
++++ b/partition.cpp
+@@ -1428,7 +1428,7 @@ bool TWPartition::MountFilesystem(const bool display_error) {
+         TWFunc::IsPathExists("/sys/module/tntfs")) current_file_system_ = "tntfs";
+   }
+ 
+-  if (mount_read_only_) flags |= MS_RDONLY;
++  if (mount_read_only_ || current_file_system_ == "erofs") flags |= MS_RDONLY;
+ 
+   std::string mount_fs = current_file_system_;
+   if (current_file_system_ == "exfat" &&
