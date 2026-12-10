@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report an issue with YARP Recovery on POCO X8 Pro / Redmi Turbo 5 (klee)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: build_version
+    attributes:
+      label: Recovery Build
+      placeholder: "e.g. YARP-twrp16-klee-v1.0-vendor_boot.img"
+    validations:
+      required: true
+
+  - type: input
+    id: rom_version
+    attributes:
+      label: Installed ROM
+      placeholder: "e.g. HyperOS 3 / Custom ROM"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Category
+      options:
+        - Boot / Display
+        - Touchscreen
+        - Data Decryption
+        - Storage / Mounting
+        - USB (ADB / MTP / Fastbootd / OTG)
+        - Flashing / OTA
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Describe the issue and how to reproduce it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Attach `recovery.log`, `dmesg`, or `logcat` if available.
+      render: shell
+    validations:
+      required: false

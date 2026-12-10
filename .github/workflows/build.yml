@@ -1,0 +1,292 @@
+name: Build YARP Recovery (POCO X8 Pro / klee)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub release tag (e.g. v1.0-klee; leave empty to only upload artifact)"
+        required: false
+        default: ""
+      use_ccache:
+        description: "Restore and save ccache between runs"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yarp-klee-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MANIFEST_URL: https://github.com/TWRP-Test/platform_manifest_twrp_aosp.git
+  MANIFEST_BRANCH: twrp-16.0
+  LUNCH_TARGET: twrp_klee-bp2a-eng
+  CCACHE_DIR: ${{ github.workspace }}/ccache
+  CCACHE_MAXSIZE: 5G
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space and configure zram + swap
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift /usr/local/julia* \
+            /usr/local/share/powershell /usr/share/miniconda /opt/az /usr/local/aws-cli \
+            /usr/local/share/chromium /usr/google /opt/google /opt/microsoft /usr/lib/jvm \
+            /usr/local/share/vcpkg /usr/local/lib/node_modules /var/cache/apt/archives/*
+          sudo docker system prune -af >/dev/null 2>&1 || true
+
+          # Soong analysis on Android 16 needs >20 GB virtual memory on 16 GB runners:
+          # compressed zram swap (priority 100) + disk swapfile (priority 10) placed on /mnt
+          # when /mnt is a separate mount so root (/) keeps maximum space for AOSP + out/.
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile /swapfile
+          zram_ok=0
+          if sudo modprobe zram 2>/dev/null && [[ -e /sys/block/zram0 ]]; then
+            echo 1 | sudo tee /sys/block/zram0/reset >/dev/null 2>&1 || true
+            echo zstd | sudo tee /sys/block/zram0/comp_algorithm >/dev/null 2>&1 || true
+            if echo 16G | sudo tee /sys/block/zram0/disksize >/dev/null 2>&1; then
+              sudo mkswap /dev/zram0 >/dev/null
+              sudo swapon -p 100 /dev/zram0
+              zram_ok=1
+            fi
+          fi
+          root_src="$(findmnt -n -o SOURCE / || true)"
+          mnt_src="$(findmnt -n -o SOURCE /mnt || true)"
+          mnt_free_gb="$(df -BG --output=avail /mnt 2>/dev/null | tail -n1 | tr -dc '0-9' || echo 0)"
+          root_free_gb="$(df -BG --output=avail / 2>/dev/null | tail -n1 | tr -dc '0-9' || echo 0)"
+          if [[ -n "$mnt_src" && "$mnt_src" != "$root_src" && "${mnt_free_gb:-0}" -ge 20 ]]; then
+            swap_path="/mnt/swapfile"
+            swap_size="16G"
+          elif [[ "$zram_ok" -eq 0 && "${root_free_gb:-0}" -ge 70 ]]; then
+            swap_path="/swapfile"
+            swap_size="18G"
+          elif [[ "${root_free_gb:-0}" -ge 50 ]]; then
+            swap_path="/swapfile"
+            swap_size="10G"
+          else
+            swap_path="/swapfile"
+            swap_size="6G"
+          fi
+          echo "Allocating ${swap_size} swapfile at ${swap_path} (root free=${root_free_gb}G, mnt free=${mnt_free_gb}G)"
+          sudo fallocate -l "$swap_size" "$swap_path"
+          sudo chmod 600 "$swap_path"
+          sudo mkswap "$swap_path" >/dev/null
+          sudo swapon -p 10 "$swap_path"
+          sudo sysctl -q vm.swappiness=100
+          swapon --show
+          free -m
+          df -h / /mnt
+
+      - name: Check out klee YARP device tree
+        uses: actions/checkout@v4
+        with:
+          path: src/device/xiaomi/klee
+
+      - name: Fix executable permissions on recovery scripts & HAL binaries
+        run: |
+          chmod 0755 \
+            src/device/xiaomi/klee/recovery/root/system/bin/load-touch.sh \
+            src/device/xiaomi/klee/recovery/root/system/bin/prepare-crypto.sh \
+            src/device/xiaomi/klee/recovery/root/system/bin/mtk_plpath_utils \
+            src/device/xiaomi/klee/recovery/root/system/bin/hw/* \
+            src/device/xiaomi/klee/recovery/root/vendor/bin/tee-supplicant \
+            src/device/xiaomi/klee/recovery/root/vendor/bin/hw/* \
+            src/device/xiaomi/klee/tools/repack-vendor-boot.sh \
+            src/device/xiaomi/klee/tools/build-universal-installer.sh \
+            src/device/xiaomi/klee/tools/installer/update-binary \
+            src/device/xiaomi/klee/tools/inject-into-stock-vendor-boot.py
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            bc bison build-essential ccache curl file flex fontconfig \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev-arm64-cross \
+            git gnupg gperf \
+            libc6-dev-i386 libgl1-mesa-dev libx11-dev libxml2-utils lib32z1-dev \
+            lz4 python3 rsync unzip xsltproc xxd zip zlib1g-dev
+          mkdir -p ~/bin
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o ~/bin/repo
+          chmod +x ~/bin/repo
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          git config --global user.name "github-actions"
+          git config --global user.email "github-actions@users.noreply.github.com"
+
+      - name: Pre-flight verify scripts and ARM64 static repacker
+        run: |
+          bash -n src/device/xiaomi/klee/tools/repack-vendor-boot.sh
+          bash -n src/device/xiaomi/klee/tools/build-universal-installer.sh
+          sh -n src/device/xiaomi/klee/recovery/root/system/bin/load-touch.sh
+          sh -n src/device/xiaomi/klee/recovery/root/system/bin/prepare-crypto.sh
+          sh -n src/device/xiaomi/klee/tools/installer/update-binary
+          python3 -m py_compile src/device/xiaomi/klee/tools/inject-into-stock-vendor-boot.py
+          pf="$(mktemp -d)"
+          trap 'rm -rf "$pf"' EXIT
+          git clone --depth=1 https://github.com/lz4/lz4.git "$pf/lz4" >/dev/null 2>&1
+          LZ4="$pf/lz4/lib"
+          SRC="src/device/xiaomi/klee/tools/yarp_vb_repack/yarp_vb_repack.c"
+          gcc -O2 -Wall -Wextra -Werror -I"$LZ4" -c "$SRC" -o "$pf/h.o"
+          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -I"$LZ4" -c "$SRC" -o "$pf/a.o"
+          for f in lz4.c lz4hc.c lz4frame.c xxhash.c; do
+            gcc -O2 -w -I"$LZ4" -c "$LZ4/$f" -o "$pf/h_${f%.c}.o"
+            aarch64-linux-gnu-gcc -O2 -w -I"$LZ4" -c "$LZ4/$f" -o "$pf/a_${f%.c}.o"
+          done
+          gcc -O2 "$pf"/h*.o -o "$pf/repack_host"
+          aarch64-linux-gnu-gcc -O2 -static -s "$pf"/a*.o -o "$pf/repack_arm64"
+          file "$pf/repack_arm64" | tee /dev/stderr | grep -q 'ARM aarch64'
+          file "$pf/repack_arm64" | grep -q 'statically linked'
+          echo "Pre-flight verification PASSED!"
+
+      - name: Sync YARP (TWRP-Test twrp-16.0) sources
+        working-directory: src
+        run: |
+          repo init -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH" --depth=1 --no-clone-bundle
+          repo sync -c --no-tags --no-clone-bundle --optimized-fetch -j"$(nproc --all)" || \
+            repo sync -c --no-tags --no-clone-bundle -j4
+          repo manifest -r -o "$GITHUB_WORKSPACE/manifest-pinned.xml"
+          df -h .
+
+      - name: Apply EROFS read-only mount fix (if not upstream) and free .repo
+        working-directory: src
+        run: |
+          if ! grep -q 'current_file_system_ == "erofs"' bootable/recovery/partition.cpp; then
+            git -C bootable/recovery apply "$PWD/device/xiaomi/klee/patches/bootable_recovery/0001-partition-mount-erofs-read-only.patch" || \
+              python3 -c 'p="bootable/recovery/partition.cpp"; s=open(p).read(); o="if (mount_read_only_) flags |= MS_RDONLY;"; n="if (mount_read_only_ || current_file_system_ == \"erofs\") flags |= MS_RDONLY;"; assert o in s; open(p,"w").write(s.replace(o,n,1))'
+          fi
+          rm -rf .repo
+          df -h .
+
+      - name: Restore ccache
+        if: inputs.use_ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ env.LUNCH_TARGET }}-${{ github.run_id }}-${{ github.run_attempt }}-0
+          restore-keys: ccache-${{ env.LUNCH_TARGET }}-
+
+      - name: Prepare build runner script
+        working-directory: src
+        run: |
+          for p in $(pgrep -f 'Runner.(Listener|Worker)' || true); do
+            echo -1000 | sudo tee /proc/$p/oom_score_adj >/dev/null || true
+          done
+          cat > ci-build.sh <<'SH'
+          #!/usr/bin/env bash
+          set -o pipefail
+          export USE_CCACHE=1
+          export CCACHE_EXEC=/usr/bin/ccache
+          export CC_WRAPPER=/usr/bin/ccache
+          export CXX_WRAPPER=/usr/bin/ccache
+          export CCACHE_COMPILERCHECK=content
+          export CCACHE_BASEDIR="$PWD"
+          export CCACHE_NOHASHDIR=true
+          export CCACHE_SLOPPINESS=time_macros,file_macro,include_file_mtime,include_file_ctime
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export TMPDIR="$GITHUB_WORKSPACE/tmp"
+          mkdir -p "$TMPDIR"
+          set +e
+          timeout --signal=INT "${1}m" nice -n 10 bash -c \
+            'source build/envsetup.sh && lunch "$LUNCH_TARGET" && m -j3 vendorbootimage' \
+            2>&1 | tee -a "$GITHUB_WORKSPACE/yarp-build.log"
+          rc=$?
+          ccache -s | head -20 || true
+          free -m
+          df -h / "$PWD"
+          exit $rc
+          SH
+          chmod +x ci-build.sh
+          ccache -z || true
+
+      - name: Build YARP vendorbootimage (part 1)
+        id: build1
+        working-directory: src
+        run: |
+          set +e
+          ./ci-build.sh 130
+          rc=$?
+          if [[ "$rc" -eq 124 ]]; then
+            echo "timed_out=true" >> "$GITHUB_OUTPUT"
+            echo "Part 1 reached time budget; checkpointing ccache and continuing in part 2."
+            exit 0
+          fi
+          echo "timed_out=false" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+      - name: Save ccache (part 1)
+        if: always() && inputs.use_ccache && steps.build1.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ env.LUNCH_TARGET }}-${{ github.run_id }}-${{ github.run_attempt }}-1
+
+      - name: Build YARP vendorbootimage (part 2)
+        id: build2
+        if: steps.build1.outputs.timed_out == 'true'
+        working-directory: src
+        run: ./ci-build.sh 150
+
+      - name: Save ccache (part 2)
+        if: always() && inputs.use_ccache && steps.build2.outcome != 'skipped'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-${{ env.LUNCH_TARGET }}-${{ github.run_id }}-${{ github.run_attempt }}-2
+
+      - name: Repack dual-fragment vendor_boot v4 & universal installer ZIP
+        id: pack
+        run: |
+          mkdir -p dist
+          tag="${{ inputs.release_tag || format('ci-{0}', github.run_number) }}"
+          img_name="YARP-twrp16-klee-${tag}-vendor_boot.img"
+          zip_name="YARP-twrp16-klee-${tag}-universal-installer.zip"
+          bash src/device/xiaomi/klee/tools/repack-vendor-boot.sh \
+            "$PWD/src/out/target/product/klee" \
+            "$PWD/dist/${img_name}"
+          bash src/device/xiaomi/klee/tools/build-universal-installer.sh \
+            "$PWD/src/out/target/product/klee" \
+            "$PWD/dist/yarp-klee-recovery-fragment.cpio.lz4" \
+            "$PWD/dist/${zip_name}" \
+            "$PWD/dist/${img_name}"
+          (cd dist && sha256sum "${img_name}" "${zip_name}" yarp-klee-recovery-fragment.cpio.lz4 > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          cp manifest-pinned.xml dist/
+          echo "name=${img_name}" >> "$GITHUB_OUTPUT"
+          echo "zip=${zip_name}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yarp-klee-logs-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            yarp-build.log
+            manifest-pinned.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload YARP vendor_boot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yarp-klee-${{ steps.pack.outputs.tag }}
+          path: dist/
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ inputs.release_tag }}" \
+            --target "$GITHUB_SHA" \
+            --title "YARP Recovery (twrp-16.0) for POCO X8 Pro (klee) — ${{ inputs.release_tag }}" \
+            --notes "Clean-room YARP (twrp-16.0 / Android 16) vendor_boot build for POCO X8 Pro / Redmi Turbo 5 (klee). Flash with: \`fastboot flash vendor_boot ${{ steps.pack.outputs.name }}\`" \
+            "dist/${{ steps.pack.outputs.name }}" \
+            "dist/${{ steps.pack.outputs.zip }}" \
+            "dist/SHA256SUMS.txt"
