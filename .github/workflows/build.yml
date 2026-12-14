@@ -95,8 +95,9 @@ jobs:
             src/device/xiaomi/klee/recovery/root/system/bin/load-touch.sh \
             src/device/xiaomi/klee/recovery/root/system/bin/prepare-crypto.sh \
             src/device/xiaomi/klee/recovery/root/system/bin/mtk_plpath_utils \
+            src/device/xiaomi/klee/recovery/root/system/bin/tee-supplicant \
+            src/device/xiaomi/klee/recovery/root/system/bin/android.hardware.weaver-service.nxp \
             src/device/xiaomi/klee/recovery/root/system/bin/hw/* \
-            src/device/xiaomi/klee/recovery/root/vendor/bin/tee-supplicant \
             src/device/xiaomi/klee/recovery/root/vendor/bin/hw/* \
             src/device/xiaomi/klee/tools/repack-vendor-boot.sh \
             src/device/xiaomi/klee/tools/build-universal-installer.sh \
@@ -119,7 +120,7 @@ jobs:
           git config --global user.name "github-actions"
           git config --global user.email "github-actions@users.noreply.github.com"
 
-      - name: Pre-flight verify scripts and ARM64 static repacker
+      - name: Pre-flight verify scripts and ARM64 native tools
         run: |
           bash -n src/device/xiaomi/klee/tools/repack-vendor-boot.sh
           bash -n src/device/xiaomi/klee/tools/build-universal-installer.sh
@@ -129,6 +130,8 @@ jobs:
           python3 -m py_compile src/device/xiaomi/klee/tools/inject-into-stock-vendor-boot.py
           pf="$(mktemp -d)"
           trap 'rm -rf "$pf"' EXIT
+          gcc -O2 -Wall -Wextra -Werror -c src/device/xiaomi/klee/tools/klee_touch_report/klee_touch_report.c -o "$pf/klee_touch_report_host.o"
+          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -c src/device/xiaomi/klee/tools/klee_touch_report/klee_touch_report.c -o "$pf/klee_touch_report_arm64.o"
           git clone --depth=1 https://github.com/lz4/lz4.git "$pf/lz4" >/dev/null 2>&1
           LZ4="$pf/lz4/lib"
           SRC="src/device/xiaomi/klee/tools/yarp_vb_repack/yarp_vb_repack.c"
@@ -286,7 +289,7 @@ jobs:
           gh release create "${{ inputs.release_tag }}" \
             --target "$GITHUB_SHA" \
             --title "YARP Recovery (twrp-16.0) for POCO X8 Pro (klee) — ${{ inputs.release_tag }}" \
-            --notes "Clean-room YARP (twrp-16.0 / Android 16) vendor_boot build for POCO X8 Pro / Redmi Turbo 5 (klee). Flash with: \`fastboot flash vendor_boot ${{ steps.pack.outputs.name }}\`" \
+            --notes "YARP Recovery (twrp-16.0 / Android 16) for POCO X8 Pro / Redmi Turbo 5 (klee). Flash \`${{ steps.pack.outputs.zip }}\` in recovery for any ROM (HyperOS, port ROMs, AOSP, custom kernels), or \`fastboot flash vendor_boot_ab ${{ steps.pack.outputs.name }}\` on stock HyperOS." \
             "dist/${{ steps.pack.outputs.name }}" \
             "dist/${{ steps.pack.outputs.zip }}" \
             "dist/SHA256SUMS.txt"

@@ -25,8 +25,11 @@ tools/installer/updater-script text eol=lf
 *.dtb binary
 *.lz4 binary
 *.bin binary
+*.tflite binary
+*.ini binary
 *.img binary
 recovery/root/system/bin/mtk_plpath_utils binary
+recovery/root/system/bin/tee-supplicant binary
+recovery/root/system/bin/android.hardware.weaver-service.nxp binary
 recovery/root/system/bin/hw/* binary
-recovery/root/vendor/bin/tee-supplicant binary
 recovery/root/vendor/bin/hw/* binary
