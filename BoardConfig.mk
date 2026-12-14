@@ -109,6 +109,7 @@ BOARD_HAS_NO_SELECT_BUTTON := true
 BOARD_HAS_NO_REAL_SDCARD := true
 BOARD_SUPPRESS_SECURE_ERASE := true
 BOARD_ROOT_EXTRA_FOLDERS += \
+    persist \
     mnt/vendor/persist \
     mnt/vendor/mi_ext \
     my_product \
@@ -123,12 +124,16 @@ BOARD_ROOT_EXTRA_FOLDERS += \
     my_manifest \
     vgc \
     optics \
-    prism
+    prism \
+    product_h \
+    preas \
+    cust \
+    version
 
 # A/B OTA
 AB_OTA_UPDATER := true
 
-# Crypto & Native YARP OMAPI (MiTEE KeyMint 3.0 + Gatekeeper + NXP StrongBox + Weaver)
+# Crypto & Native YARP OMAPI (MiTEE KeyMint 3.0 + Gatekeeper + NXP Weaver)
 TW_INCLUDE_CRYPTO := true
 TW_INCLUDE_CRYPTO_FBE := true
 TW_INCLUDE_FBE_METADATA_DECRYPT := true
@@ -145,18 +150,17 @@ PLATFORM_SECURITY_PATCH := 2099-12-31
 VENDOR_SECURITY_PATCH := $(PLATFORM_SECURITY_PATCH)
 BOOT_SECURITY_PATCH := $(PLATFORM_SECURITY_PATCH)
 
-# YARP / GUI2 Display & Input (6.59" 1268x2756 AMOLED, center punch-hole)
+# YARP / GUI2 Display & Input (6.59" 1268x2756 120Hz AMOLED, center punch-hole)
 TW_THEME := portrait_hdpi
 TARGET_SCREEN_WIDTH := 1268
 TARGET_SCREEN_HEIGHT := 2756
-TW_FRAMERATE := 60
+TW_FRAMERATE := 120
+TW_DRM_TWO_STAGE_MODESET := true
 TW_BRIGHTNESS_PATH := "/sys/class/leds/lcd-backlight/brightness"
 TW_MAX_BRIGHTNESS := 2047
 TW_DEFAULT_BRIGHTNESS := 1024
 TW_Y_OFFSET := 80
 TW_H_OFFSET := -80
-TW_NO_SCREEN_BLANK := true
-TW_NO_HAPTICS := true
 TW_USE_LEGACY_BATTERY_SERVICES := true
 TW_INPUT_BLACKLIST := "hbtp_vm"
 TW_DEFAULT_LANGUAGE := en
