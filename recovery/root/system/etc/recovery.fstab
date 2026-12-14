@@ -48,13 +48,22 @@ optics          /optics             erofs   ro                                  
 optics          /optics             ext4    ro                                                  wait,slotselect,logical,nofail
 prism           /prism              erofs   ro                                                  wait,slotselect,logical,nofail
 prism           /prism              ext4    ro                                                  wait,slotselect,logical,nofail
+product_h       /product_h          erofs   ro                                                  wait,slotselect,logical,nofail
+product_h       /product_h          ext4    ro                                                  wait,slotselect,logical,nofail
+preas           /preas              erofs   ro                                                  wait,slotselect,logical,nofail
+preas           /preas              ext4    ro                                                  wait,slotselect,logical,nofail
+cust            /cust               erofs   ro                                                  wait,slotselect,logical,nofail
+cust            /cust               ext4    ro                                                  wait,slotselect,logical,nofail
+version         /version            erofs   ro                                                  wait,slotselect,logical,nofail
+version         /version            ext4    ro                                                  wait,slotselect,logical,nofail
 
 # Metadata & Encrypted Userdata (F2FS + FBE v2 inlinecrypt + metadata encryption)
 /dev/block/by-name/metadata     /metadata               f2fs    noatime,nosuid,nodev,discard                                                    wait,check,formattable,first_stage_mount
 /dev/block/by-name/userdata     /data                   f2fs    noatime,nosuid,nodev,discard,noflush_merge,fsync_mode=nobarrier,reserve_root=134217,resgid=1065,gc_merge,atgc,age_extent_cache,inlinecrypt  wait,check,formattable,quota,reservedsize=128m,checkpoint=fs,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized,keydirectory=/metadata/vold/metadata_encryption,fsverity
 
 # Vendor / Persist / NVRAM partitions
-/dev/block/by-name/persist      /mnt/vendor/persist     ext4    noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc                        wait,check,formattable
+# Keep /persist separate from /mnt/vendor/persist so TWRP never unmounts MiTEE secure storage
+/dev/block/by-name/persist      /persist                ext4    noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc                        wait,check,formattable
 /dev/block/by-name/protect1     /mnt/vendor/protect_f   ext4    noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc                        wait,check,formattable
 /dev/block/by-name/protect2     /mnt/vendor/protect_s   ext4    noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc                        wait,check,formattable
 /dev/block/by-name/nvdata       /mnt/vendor/nvdata      ext4    noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc                        wait,check,formattable
@@ -73,4 +82,4 @@ prism           /prism              ext4    ro                                  
 /dev/block/by-name/frp          /persistent             emmc    defaults                                                                        defaults
 /dev/block/by-name/nvram        /nvram                  emmc    defaults                                                                        defaults
 /dev/block/by-name/proinfo      /proinfo                emmc    defaults                                                                        defaults
-/dev/block/by-name/logo         /logo                   emmc    defaults                                                                        defaults
+/dev/block/by-name/logo         /logo                   emmc    defaults                                                                        slotselect
