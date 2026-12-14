@@ -89,6 +89,7 @@ PRODUCT_PACKAGES += \
     fastbootd \
     fsck.erofs \
     fsck.f2fs \
+    klee_touch_report \
     lpdump \
     lpunpack \
     make_f2fs \

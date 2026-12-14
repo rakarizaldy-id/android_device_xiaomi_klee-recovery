@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+
+cc_binary {
+    name: "klee_touch_report",
+    srcs: ["klee_touch_report.c"],
+    recovery: true,
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+}
