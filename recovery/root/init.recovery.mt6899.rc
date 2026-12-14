@@ -1,24 +1,48 @@
 # Clean YARP hardware & crypto init for POCO X8 Pro / Redmi Turbo 5 (klee, MT6899)
 
 on init
-    setprop sys.usb.configfs 1
-    setprop sys.usb.controller "11201000.usb0"
     setprop ro.hardware.gatekeeper mitee
+    setprop persist.vendor.hostprocess.user_type 2
+    setprop twrp.drm.fast_mode 1
+    setprop twrp.drm.direct_scanout 0
+
+    # Allow kernel firmware_class to locate bundled touch & haptic firmware in /odm/firmware
+    write /proc/sys/kernel/firmware_config/force_sysfs_fallback 1
+    write /sys/module/firmware_class/parameters/path /odm/firmware,/vendor/firmware
+
+    # Point /odm/lib64 to /system/lib64/thp so libtouchreport.so dlopen() stays
+    # isolated from ROM /vendor and /odm mounts during recovery operations
+    rmdir /odm/lib64
+    rm /odm/lib64
+    symlink /system/lib64/thp /odm/lib64
+
+    # Prepare THP runtime directories early
+    mkdir /data/vendor 0771 root root
+    mkdir /data/vendor/touch 0771 root root
+    mkdir /data/vendor/bsplog 0775 root root
+    mkdir /data/vendor/bsplog/touch 0775 root root
 
     # Set comfortable initial backlight brightness
     write /sys/class/leds/lcd-backlight/brightness 1024
 
 on fs
     # Wait for UFS bootdevice and create stable symlink
-    wait /dev/block/platform/soc/112b0000.ufshci
+    wait /dev/block/platform/soc/112b0000.ufshci 5
     symlink /dev/block/platform/soc/112b0000.ufshci /dev/block/bootdevice
 
     # Mount /mnt/vendor/persist for MiTEE secure storage before starting tee-supplicant
+    # Note: Android init.rc mount flags MUST be space-separated (not comma-separated)
+    wait /dev/block/by-name/persist 5
     mkdir /mnt/vendor 0755 root root
     mkdir /mnt/vendor/persist 0755 root root
-    mount ext4 /dev/block/by-name/persist /mnt/vendor/persist noatime,nosuid,nodev,noauto_da_alloc,commit=1,nodelalloc
-    mkdir /mnt/vendor/persist/data 0755 root root
-    mkdir /mnt/vendor/persist/fdsd 0755 root root
+    mount ext4 /dev/block/by-name/persist /mnt/vendor/persist rw noatime nosuid nodev
+    mkdir /mnt/vendor/persist/data 0755 system system
+    mkdir /mnt/vendor/persist/fdsd 0755 system system
+    mkdir /mnt/vendor/persist/touch 0775 root root
+    mkdir /data/vendor/mitee 0771 root root
+    mkdir /data/vendor/mitee/sfs_data 0771 root root
+    mkdir /data/user 0755 root root
+    mkdir /data/user/0 0755 root root
 
     # MiTEE, RPMB, and NXP/TMS eSE device node permissions
     chmod 0660 /dev/tee0
@@ -33,52 +57,84 @@ on fs
     chmod 0666 /sys/nfc/chip_name
     chmod 0666 /dev/kmsg
 
-    # Load touchscreen drivers dynamically (fast path stock .ko, fallback to ROM vendor_dlkm)
+    # Prepare /dev/xiaomi-touch if touch modules were loaded in first-stage init
+    chmod 0666 /dev/xiaomi-touch
+    write /sys/class/touch/touch_dev/enable_touch_raw 0
+
+    # Load touchscreen drivers dynamically (fast path already loaded/stock .ko, fallback to ROM vendor_dlkm)
     start load-touch
 
-    # Start core hardware services early
+    # Start core hardware services early (non-blocking)
+    start create_pl_dev
     start vendor.boot-default
     start vendor.tee-supplicant
     setprop vendor.teefs_state ready
-    start vendor.secure_element_hal_service
     start prepare-crypto
 
+on post-fs
+    # Start Xiaomi THP touch daemon directly before recovery GUI launches
+    chmod 0666 /dev/xiaomi-touch
+    write /sys/class/touch/touch_dev/enable_touch_raw 0
+    start klee-touch-report
+
 on boot
-    # Map preloader_raw_a / preloader_raw_b for A/B OTA flashing
-    exec u:r:recovery:s0 root root -- /system/bin/mtk_plpath_utils
-    setprop sys.usb.config mtp,adb
+    # Kernel cmdline defaults to 'conservative' (400-500 MHz); switch to schedutil
+    # for smooth 120Hz LVGL scrolling while preserving idle power savings.
+    write /sys/devices/system/cpu/cpufreq/policy0/scaling_governor schedutil
+    write /sys/devices/system/cpu/cpufreq/policy4/scaling_governor schedutil
+    write /sys/devices/system/cpu/cpufreq/policy7/scaling_governor schedutil
+
+# Restart THP reporter after load-touch ensures /dev/xiaomi-touch is ready
+on property:klee.touch.ready=1
+    chmod 0666 /dev/xiaomi-touch
+    write /sys/class/touch/touch_dev/enable_touch_raw 0
+    restart klee-touch-report
 
 # Wait until prepare-crypto.sh syncs the installed ROM's security patch & release props
-# before launching KeyMint / Gatekeeper / StrongBox / Weaver HALs.
+# and ensures /vendor is unmounted before launching MiTEE CAs (/vendor/bin/hw/*) + Weaver.
 on property:crypto.ready=1
+    start vendor.secure_element_hal_service
     start vendor.keymint-mitee
     start vendor.gatekeeper_mitee
-    start vendor.keymint-strongbox
     start vendor.weaver_nxp
 
+# Map preloader_raw_a / preloader_raw_b for A/B OTA flashing (non-blocking)
+service create_pl_dev /system/bin/mtk_plpath_utils
+    class core
+    oneshot
+    disabled
+    user root
+    group root
+    seclabel u:r:recovery:s0
+
 # Stock MTK AIDL BootControl recovery HAL
+# All crypto/boot HAL binaries and vendor libs live under /system/bin + /system/lib64/klee
+# so TWRP mounting/unmounting the ROM's /vendor can NEVER shadow or SIGKILL them.
 service vendor.boot-default /system/bin/hw/android.hardware.boot-service.mtk_recovery
     class early_hal
     user root
     group root
-    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    setenv LD_LIBRARY_PATH /system/lib64:/system/lib64/klee
     seclabel u:r:recovery:s0
 
-# MiTEE supplicant (loads TAs from /vendor/mitee/ta and accesses RPMB + persist)
-service vendor.tee-supplicant /vendor/bin/tee-supplicant
+# MiTEE supplicant (loads TAs from /vendor/mitee/ta and accesses RPMB + /mnt/vendor/persist)
+# Do NOT set `capabilities` on a `user root` service: Android init drops all unlisted caps
+# (including CAP_DAC_OVERRIDE), which would cause EACCES on system:system /mnt/vendor/persist/data.
+service vendor.tee-supplicant /system/bin/tee-supplicant
     class core
     user root
-    group root
-    capabilities SYS_RAWIO
-    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    group root system
+    setenv LD_LIBRARY_PATH /system/lib64:/system/lib64/klee
     seclabel u:r:recovery:s0
 
 # Xiaomi Secure Element AIDL HAL (ISecureElement/eSE1 -> feeds YARP native se_omapi)
+# Must execute at /vendor/bin/hw/... because mitee.ko auth_ca_name() whitelists this exact path.
 service vendor.secure_element_hal_service /vendor/bin/hw/vendor.xiaomi.hardware.secure_element-service
     class early_hal
+    disabled
     user root
     group root
-    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    setenv LD_LIBRARY_PATH /system/lib64:/system/lib64/klee
     seclabel u:r:recovery:s0
 
 # Dynamic touchscreen loader (stock GKI 6.6 + custom kernel / HyperOS 4 / ROM port fallback)
@@ -87,6 +143,16 @@ service load-touch /system/bin/load-touch.sh
     oneshot
     user root
     group root
+    seclabel u:r:recovery:s0
+
+# Xiaomi THP touch daemon (translates /dev/xiaomi-touch raw frames into evdev touch events)
+service klee-touch-report /system/bin/klee_touch_report
+    class hal
+    user root
+    group root input
+    ioprio rt 4
+    stdio_to_kmsg
+    setenv LD_LIBRARY_PATH /system/lib64/thp:/system/lib64:/system/lib64/klee
     seclabel u:r:recovery:s0
 
 # Dynamic ROM property reader for forward-compatible decryption (HOS3, HOS4, A17 ROMs)
@@ -98,39 +164,31 @@ service prepare-crypto /system/bin/prepare-crypto.sh
     seclabel u:r:recovery:s0
 
 # MiTEE KeyMint 3.0 HAL (IKeyMintDevice/default + ISharedSecret/default + ISecureClock/default)
+# Must execute at /vendor/bin/hw/... because mitee.ko auth_ca_name() whitelists this exact path.
+# Libraries remain isolated in /system/lib64:/system/lib64/klee.
 service vendor.keymint-mitee /vendor/bin/hw/android.hardware.security.keymint@3.0-service.mitee
     class core
     disabled
     user root
     group root
-    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    setenv LD_LIBRARY_PATH /system/lib64:/system/lib64/klee
     seclabel u:r:recovery:s0
 
 # MiTEE Gatekeeper AIDL HAL (IGatekeeper/default)
+# Must execute at /vendor/bin/hw/... because mitee.ko auth_ca_name() whitelists this exact path.
 service vendor.gatekeeper_mitee /vendor/bin/hw/android.hardware.gatekeeper-service.mitee
     class core
     disabled
     user root
     group root
-    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
-    seclabel u:r:recovery:s0
-
-# NXP StrongBox KeyMint 3.0 HAL (IKeyMintDevice/strongbox via eSE/OMAPI)
-service vendor.keymint-strongbox /vendor/bin/hw/android.hardware.security.keymint-service.strongbox.nxp
-    class core
-    disabled
-    user root
-    group root
-    capabilities SYS_ADMIN SYS_NICE WAKE_ALARM
-    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    setenv LD_LIBRARY_PATH /system/lib64:/system/lib64/klee
     seclabel u:r:recovery:s0
 
 # NXP Weaver AIDL HAL (IWeaver/default via eSE/OMAPI for PIN/pattern/password throttling)
-service vendor.weaver_nxp /vendor/bin/hw/android.hardware.weaver-service.nxp
+service vendor.weaver_nxp /system/bin/android.hardware.weaver-service.nxp
     class core
     disabled
     user root
     group root
-    capabilities WAKE_ALARM
-    setenv LD_LIBRARY_PATH /vendor/lib64:/system/lib64
+    setenv LD_LIBRARY_PATH /system/lib64:/system/lib64/klee
     seclabel u:r:recovery:s0
