@@ -145,6 +145,50 @@ jobs:
           aarch64-linux-gnu-gcc -O2 -static -s "$pf"/a*.o -o "$pf/repack_arm64"
           file "$pf/repack_arm64" | tee /dev/stderr | grep -q 'ARM aarch64'
           file "$pf/repack_arm64" | grep -q 'statically linked'
+          # Self-test LZ4, single-member GZIP, and multi-member GZIP PLATFORM ramdisks
+          lz4 -d -f src/device/xiaomi/klee/prebuilt/vendor_ramdisk_platform.cpio.lz4 "$pf/plat.cpio"
+          gzip -9 -c "$pf/plat.cpio" > "$pf/plat.cpio.gz"
+          python3 - "$pf" src/device/xiaomi/klee/prebuilt/vendor_ramdisk_platform.cpio.lz4 src/device/xiaomi/klee/prebuilt/dtb/mt6899-klee.dtb <<'PY'
+          import gzip, os, struct, subprocess, sys
+          pf, lz4_p, dtb_p = sys.argv[1], sys.argv[2], sys.argv[3]
+          cpio = open(os.path.join(pf, "plat.cpio"), "rb").read()
+          mid = len(cpio) // 2
+          multi_gz = gzip.compress(cpio[:mid], 6) + gzip.compress(cpio[mid:], 6)
+          dtb = open(dtb_p, "rb").read()
+          dummy_rec = open(lz4_p, "rb").read()[:65536]
+          open(os.path.join(pf, "dummy_rec.lz4"), "wb").write(dummy_rec)
+          def make_vb(plat_bytes, out_path):
+              ps = 4096
+              align = lambda x: (x + ps - 1) & ~(ps - 1)
+              hdr = bytearray(2128)
+              hdr[0:8] = b"VNDRBOOT"
+              struct.pack_into("<5I", hdr, 8, 4, ps, 0x40000000, 0x66f00000, len(plat_bytes))
+              struct.pack_into("<2I", hdr, 2096, 2128, len(dtb))
+              struct.pack_into("<4I", hdr, 2112, 108, 1, 108, 0)
+              tbl = bytearray(108)
+              struct.pack_into("<3I", tbl, 0, len(plat_bytes), 0, 1)
+              img = bytearray()
+              img += hdr + bytes(align(len(hdr)) - len(hdr))
+              img += plat_bytes + bytes(align(len(plat_bytes)) - len(plat_bytes))
+              img += dtb + bytes(align(len(dtb)) - len(dtb))
+              img += tbl + bytes(align(len(tbl)) - len(tbl))
+              img += bytes(67108864 - len(img))
+              open(out_path, "wb").write(img)
+          outs = []
+          for name, pbytes in [
+              ("lz4", open(lz4_p, "rb").read()),
+              ("gz", open(os.path.join(pf, "plat.cpio.gz"), "rb").read()),
+              ("multi_gz", multi_gz),
+          ]:
+              in_vb = os.path.join(pf, f"in_{name}.img")
+              out_vb = os.path.join(pf, f"out_{name}.img")
+              make_vb(pbytes, in_vb)
+              subprocess.run([os.path.join(pf, "repack_host"), in_vb, os.path.join(pf, "dummy_rec.lz4"), out_vb], check=True)
+              outs.append(open(out_vb, "rb").read())
+          assert outs[0] == outs[1] == outs[2], "GZIP and LZ4 repacked outputs differ!"
+          assert len(outs[1]) == 67108864 and outs[1][-64:-60] == b"AVBf"
+          print("yarp_vb_repack LZ4 + GZIP + multi-member GZIP self-test: IDENTICAL & PASSED!")
+          PY
           echo "Pre-flight verification PASSED!"
 
       - name: Sync YARP (TWRP-Test twrp-16.0) sources

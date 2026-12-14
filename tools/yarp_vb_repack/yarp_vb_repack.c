@@ -42,6 +42,8 @@
 #define VRAM_TYPE_RECOVERY      2U
 #define LZ4_LEGACY_MAGIC        0x184C2102U
 #define LZ4_FRAME_MAGIC         0x184D2204U
+#define GZIP_MAGIC_0            0x1FU
+#define GZIP_MAGIC_1            0x8BU
 #define LZ4_LEGACY_BLOCK_SIZE   (8U * 1024U * 1024U)
 #define MAX_FRAGMENTS           16
 #define DEFAULT_PARTITION_SIZE  67108864ULL /* 64 MiB */
@@ -87,6 +89,10 @@ static void buf_free(Buf *b) {
     b->data = NULL;
     b->len = 0;
     b->cap = 0;
+}
+
+static uint16_t rd_le16(const uint8_t *p) {
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
 
 static uint32_t rd_le32(const uint8_t *p) {
@@ -315,11 +321,360 @@ static int decompress_lz4_frame(const uint8_t *src, size_t src_len, Buf *out) {
     return out->len > 0 ? 0 : -1;
 }
 
+/* -------------------- RFC 1951/1952 GZIP Decompressor -------------------- */
+#define INF_MAXBITS 15
+#define INF_MAXLCODES 286
+#define INF_MAXDCODES 30
+#define INF_FIXLCODES 288
+
+typedef struct {
+    int16_t count[INF_MAXBITS + 1];
+    int16_t symbol[INF_FIXLCODES];
+} HuffTable;
+
+typedef struct {
+    const uint8_t *src;
+    size_t src_len;
+    size_t pos;
+    uint32_t bitbuf;
+    int bitcnt;
+    Buf *out;
+    size_t member_start;
+} InflateState;
+
+static uint32_t crc32_ieee(const uint8_t *data, size_t len) {
+    static uint32_t table[256];
+    static int inited = 0;
+    if (!inited) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++) {
+                c = (c & 1U) ? (0xEDB88320U ^ (c >> 1)) : (c >> 1);
+            }
+            table[i] = c;
+        }
+        inited = 1;
+    }
+    uint32_t crc = 0xFFFFFFFFU;
+    for (size_t i = 0; i < len; i++) {
+        crc = table[(crc ^ data[i]) & 0xFFU] ^ (crc >> 8);
+    }
+    return crc ^ 0xFFFFFFFFU;
+}
+
+static int inf_bits(InflateState *s, int need) {
+    while (s->bitcnt < need) {
+        if (s->pos >= s->src_len) return -1;
+        s->bitbuf |= (uint32_t)s->src[s->pos++] << s->bitcnt;
+        s->bitcnt += 8;
+    }
+    int val = (int)(s->bitbuf & ((1U << need) - 1U));
+    s->bitbuf >>= need;
+    s->bitcnt -= need;
+    return val;
+}
+
+static void inf_align_byte(InflateState *s) {
+    int drop = s->bitcnt & 7;
+    s->bitbuf >>= drop;
+    s->bitcnt -= drop;
+    while (s->bitcnt >= 8 && s->pos > 0) {
+        s->pos--;
+        s->bitcnt -= 8;
+    }
+    s->bitbuf = 0;
+    s->bitcnt = 0;
+}
+
+static int huff_construct(HuffTable *h, const int16_t *lengths, int n) {
+    int16_t offs[INF_MAXBITS + 1];
+    memset(h->count, 0, sizeof(h->count));
+    for (int sym = 0; sym < n; sym++) {
+        if (lengths[sym] < 0 || lengths[sym] > INF_MAXBITS) return -1;
+        h->count[lengths[sym]]++;
+    }
+    if (h->count[0] == n) return 0;
+
+    int left = 1;
+    for (int len = 1; len <= INF_MAXBITS; len++) {
+        left <<= 1;
+        left -= h->count[len];
+        if (left < 0) return -1;
+    }
+
+    offs[1] = 0;
+    for (int len = 1; len < INF_MAXBITS; len++) {
+        offs[len + 1] = (int16_t)(offs[len] + h->count[len]);
+    }
+    for (int sym = 0; sym < n; sym++) {
+        if (lengths[sym] != 0) {
+            h->symbol[offs[lengths[sym]]++] = (int16_t)sym;
+        }
+    }
+    return 0;
+}
+
+static int huff_decode(InflateState *s, const HuffTable *h) {
+    int code = 0, first = 0, index = 0;
+    for (int len = 1; len <= INF_MAXBITS; len++) {
+        int bit = inf_bits(s, 1);
+        if (bit < 0) return -1;
+        code |= bit;
+        int count = h->count[len];
+        if (code - count < first) {
+            return h->symbol[index + (code - first)];
+        }
+        index += count;
+        first += count;
+        first <<= 1;
+        code <<= 1;
+    }
+    return -1;
+}
+
+static int inf_codes(InflateState *s, const HuffTable *lencode, const HuffTable *distcode) {
+    static const uint16_t LENS[29] = {
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+        35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+    };
+    static const uint8_t LEXT[29] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+        3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+    };
+    static const uint16_t DISTS[30] = {
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+        257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577
+    };
+    static const uint8_t DEXT[30] = {
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+        7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+    };
+
+    for (;;) {
+        int sym = huff_decode(s, lencode);
+        if (sym < 0) return -1;
+        if (sym < 256) {
+            if (buf_reserve(s->out, s->out->len + 1) != 0) return -1;
+            s->out->data[s->out->len++] = (uint8_t)sym;
+        } else if (sym == 256) {
+            return 0;
+        } else {
+            sym -= 257;
+            if (sym >= 29) return -1;
+            int lex = inf_bits(s, LEXT[sym]);
+            if (lex < 0) return -1;
+            int len = (int)LENS[sym] + lex;
+
+            int dsym = huff_decode(s, distcode);
+            if (dsym < 0 || dsym >= 30) return -1;
+            int dex = inf_bits(s, DEXT[dsym]);
+            if (dex < 0) return -1;
+            size_t dist = (size_t)DISTS[dsym] + (size_t)dex;
+            if (dist == 0 || dist > s->out->len - s->member_start) return -1;
+
+            if (buf_reserve(s->out, s->out->len + (size_t)len) != 0) return -1;
+            for (int i = 0; i < len; i++) {
+                s->out->data[s->out->len] = s->out->data[s->out->len - dist];
+                s->out->len++;
+            }
+        }
+    }
+}
+
+static int inf_stored(InflateState *s) {
+    inf_align_byte(s);
+    if (s->pos + 4 > s->src_len) return -1;
+    uint16_t len = rd_le16(s->src + s->pos);
+    uint16_t nlen = rd_le16(s->src + s->pos + 2);
+    s->pos += 4;
+    if ((uint16_t)(len ^ 0xFFFFU) != nlen) return -1;
+    if (s->pos + len > s->src_len) return -1;
+    if (buf_append(s->out, s->src + s->pos, len) != 0) return -1;
+    s->pos += len;
+    return 0;
+}
+
+static int inf_fixed(InflateState *s) {
+    static int virgin = 1;
+    static HuffTable lencode, distcode;
+    if (virgin) {
+        int16_t lengths[INF_FIXLCODES];
+        int sym = 0;
+        for (; sym < 144; sym++) lengths[sym] = 8;
+        for (; sym < 256; sym++) lengths[sym] = 9;
+        for (; sym < 280; sym++) lengths[sym] = 7;
+        for (; sym < INF_FIXLCODES; sym++) lengths[sym] = 8;
+        if (huff_construct(&lencode, lengths, INF_FIXLCODES) != 0) return -1;
+        for (sym = 0; sym < INF_MAXDCODES; sym++) lengths[sym] = 5;
+        if (huff_construct(&distcode, lengths, INF_MAXDCODES) != 0) return -1;
+        virgin = 0;
+    }
+    return inf_codes(s, &lencode, &distcode);
+}
+
+static int inf_dynamic(InflateState *s) {
+    static const uint8_t ORDER[19] = {
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
+    };
+    int b1 = inf_bits(s, 5);
+    int b2 = inf_bits(s, 5);
+    int b3 = inf_bits(s, 4);
+    if (b1 < 0 || b2 < 0 || b3 < 0) return -1;
+    int nlen = b1 + 257;
+    int ndist = b2 + 1;
+    int ncode = b3 + 4;
+    if (nlen > INF_MAXLCODES || ndist > INF_MAXDCODES) return -1;
+
+    int16_t lengths[INF_MAXLCODES + INF_MAXDCODES];
+    memset(lengths, 0, sizeof(lengths));
+    for (int i = 0; i < ncode; i++) {
+        int v = inf_bits(s, 3);
+        if (v < 0) return -1;
+        lengths[ORDER[i]] = (int16_t)v;
+    }
+
+    HuffTable lencode, distcode;
+    if (huff_construct(&lencode, lengths, 19) != 0) return -1;
+
+    int idx = 0;
+    while (idx < nlen + ndist) {
+        int sym = huff_decode(s, &lencode);
+        if (sym < 0) return -1;
+        if (sym < 16) {
+            lengths[idx++] = (int16_t)sym;
+        } else {
+            int16_t val = 0;
+            int rep = 0;
+            if (sym == 16) {
+                if (idx == 0) return -1;
+                val = lengths[idx - 1];
+                int ex = inf_bits(s, 2);
+                if (ex < 0) return -1;
+                rep = 3 + ex;
+            } else if (sym == 17) {
+                int ex = inf_bits(s, 3);
+                if (ex < 0) return -1;
+                rep = 3 + ex;
+            } else if (sym == 18) {
+                int ex = inf_bits(s, 7);
+                if (ex < 0) return -1;
+                rep = 11 + ex;
+            } else {
+                return -1;
+            }
+            if (idx + rep > nlen + ndist) return -1;
+            while (rep-- > 0) lengths[idx++] = val;
+        }
+    }
+
+    if (lengths[256] == 0) return -1;
+    if (huff_construct(&lencode, lengths, nlen) != 0) return -1;
+    if (huff_construct(&distcode, lengths + nlen, ndist) != 0) return -1;
+    return inf_codes(s, &lencode, &distcode);
+}
+
+static int decompress_gzip(const uint8_t *src, size_t src_len, Buf *out) {
+    size_t pos = 0;
+    int members = 0;
+
+    while (pos < src_len) {
+        while (pos < src_len && src[pos] == 0x00) pos++;
+        if (pos >= src_len) {
+            /* Trailing zero padding in ramdisk image */
+            break;
+        }
+        if (pos + 18 > src_len || src[pos] != GZIP_MAGIC_0 ||
+            src[pos + 1] != GZIP_MAGIC_1 || src[pos + 2] != 8U) {
+            fprintf(stderr, "ERROR: invalid GZIP header at offset %zu\n", pos);
+            return -1;
+        }
+        uint8_t flg = src[pos + 3];
+        if (flg & 0xE0U) {
+            fprintf(stderr, "ERROR: unsupported GZIP reserved flags 0x%02x\n", flg);
+            return -1;
+        }
+        pos += 10;
+        if (flg & 0x04U) { /* FEXTRA */
+            if (pos + 2 > src_len) return -1;
+            uint16_t xlen = rd_le16(src + pos);
+            pos += 2;
+            if (pos + xlen > src_len) return -1;
+            pos += xlen;
+        }
+        if (flg & 0x08U) { /* FNAME */
+            while (pos < src_len && src[pos] != 0) pos++;
+            if (pos >= src_len) return -1;
+            pos++;
+        }
+        if (flg & 0x10U) { /* FCOMMENT */
+            while (pos < src_len && src[pos] != 0) pos++;
+            if (pos >= src_len) return -1;
+            pos++;
+        }
+        if (flg & 0x02U) { /* FHCRC */
+            if (pos + 2 > src_len) return -1;
+            pos += 2;
+        }
+
+        InflateState st;
+        st.src = src;
+        st.src_len = src_len;
+        st.pos = pos;
+        st.bitbuf = 0;
+        st.bitcnt = 0;
+        st.out = out;
+        st.member_start = out->len;
+
+        int bfinal = 0;
+        do {
+            bfinal = inf_bits(&st, 1);
+            int btype = inf_bits(&st, 2);
+            if (bfinal < 0 || btype < 0) {
+                fprintf(stderr, "ERROR: truncated GZIP deflate block\n");
+                return -1;
+            }
+            int rc = -1;
+            if (btype == 0) rc = inf_stored(&st);
+            else if (btype == 1) rc = inf_fixed(&st);
+            else if (btype == 2) rc = inf_dynamic(&st);
+            if (rc != 0) {
+                fprintf(stderr, "ERROR: GZIP deflate decompression failed (btype=%d, offset=%zu)\n",
+                        btype, st.pos);
+                return -1;
+            }
+        } while (!bfinal);
+
+        inf_align_byte(&st);
+        if (st.pos + 8 > src_len) {
+            fprintf(stderr, "ERROR: truncated GZIP trailer\n");
+            return -1;
+        }
+        uint32_t exp_crc = rd_le32(src + st.pos);
+        uint32_t exp_isize = rd_le32(src + st.pos + 4);
+        st.pos += 8;
+
+        size_t mlen = out->len - st.member_start;
+        uint32_t got_crc = crc32_ieee(out->data + st.member_start, mlen);
+        if (got_crc != exp_crc || (uint32_t)(mlen & 0xFFFFFFFFU) != exp_isize) {
+            fprintf(stderr, "ERROR: GZIP checksum mismatch (crc %08x != %08x, size %u != %u)\n",
+                    got_crc, exp_crc, (unsigned)(mlen & 0xFFFFFFFFU), exp_isize);
+            return -1;
+        }
+        pos = st.pos;
+        members++;
+    }
+
+    return (members > 0 && out->len > 0) ? 0 : -1;
+}
+
 static int decompress_platform(const uint8_t *src, size_t src_len, Buf *out) {
     if (src_len >= 4) {
         uint32_t m = rd_le32(src);
         if (m == LZ4_LEGACY_MAGIC) return decompress_lz4_legacy(src, src_len, out);
         if (m == LZ4_FRAME_MAGIC) return decompress_lz4_frame(src, src_len, out);
+    }
+    if (src_len >= 2 && src[0] == GZIP_MAGIC_0 && src[1] == GZIP_MAGIC_1) {
+        return decompress_gzip(src, src_len, out);
     }
     if (src_len >= 6 && (memcmp(src, "070701", 6) == 0 || memcmp(src, "070702", 6) == 0)) {
         return buf_append(out, src, src_len);
@@ -492,13 +847,18 @@ static int keep_platform_path(const char *clean) {
         return 1;
     if (strcmp(clean, "lib") == 0 || strncmp(clean, "lib/", 4) == 0)
         return 1;
-    if (strncmp(clean, "fstab.", 6) == 0)
+    if (strcmp(clean, "overlay.d") == 0 || strncmp(clean, "overlay.d/", 10) == 0)
+        return 1;
+    if (strncmp(clean, "fstab.", 6) == 0 || strncmp(clean, "etc/fstab.", 10) == 0)
         return 1;
     return 0;
 }
 
 static int is_fstab_path(const char *clean) {
     return (strncmp(clean, "first_stage_ramdisk/fstab.", 26) == 0 ||
+            strncmp(clean, "first_stage_ramdisk/system/etc/fstab.", 37) == 0 ||
+            strncmp(clean, "first_stage_ramdisk/vendor/etc/fstab.", 37) == 0 ||
+            strncmp(clean, "etc/fstab.", 10) == 0 ||
             strncmp(clean, "fstab.", 6) == 0);
 }
 
