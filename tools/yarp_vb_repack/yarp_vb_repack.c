@@ -10,8 +10,8 @@
  *   - Filters the PLATFORM fragment to keep ONLY first_stage_ramdisk/, lib/, and root fstab files
  *     (stripping MIUI stock recovery bloat so YARP always fits cleanly with zero hacks)
  *   - Strips all avb / avb=* / avb_keys=* flags from every fstab in PLATFORM
- *   - Ensures available eSE modules (nxp_i2c.ko, p73.ko, tms_device_modules.ko) are in
- *     lib/modules/modules.load.recovery
+ *   - Ensures available eSE & touch modules (nxp_i2c.ko, p73.ko, tms_device_modules.ko,
+ *     xiaomi_touch_klee.ko, nt38771_touch_klee.ko) are in lib/modules/modules.load.recovery
  *   - Injects the YARP RECOVERY fragment as vendor_ramdisk_type=RECOVERY (name="recovery")
  *
  * Build (host self-test):
@@ -518,10 +518,13 @@ static int line_exists_in_buf(const uint8_t *buf, size_t len, const char *needle
 }
 
 static int filter_platform_cpio(const uint8_t *in, size_t in_len, Buf *out, int *kept_count) {
-    static const char *ESE_MODS[3] = { "nxp_i2c.ko", "p73.ko", "tms_device_modules.ko" };
-    int has_ese_mod[3] = { 0, 0, 0 };
+    static const char *EARLY_MODS[5] = {
+        "nxp_i2c.ko", "p73.ko", "tms_device_modules.ko",
+        "xiaomi_touch_klee.ko", "nt38771_touch_klee.ko"
+    };
+    int has_early_mod[5] = { 0, 0, 0, 0, 0 };
 
-    /* Pass 1: discover which eSE modules actually exist in this ROM's lib/modules/ */
+    /* Pass 1: discover which eSE & touch modules exist in this ROM's lib/modules/ */
     size_t pos = 0;
     while (pos + 110 <= in_len) {
         if (memcmp(in + pos, "070701", 6) != 0 && memcmp(in + pos, "070702", 6) != 0) {
@@ -538,10 +541,10 @@ static int filter_platform_cpio(const uint8_t *in, size_t in_len, Buf *out, int 
         if (strcmp(name, "TRAILER!!!") == 0) break;
         const char *clean = name;
         while (*clean == '/') clean++;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 5; i++) {
             char expected[64];
-            snprintf(expected, sizeof(expected), "lib/modules/%s", ESE_MODS[i]);
-            if (strcmp(clean, expected) == 0) has_ese_mod[i] = 1;
+            snprintf(expected, sizeof(expected), "lib/modules/%s", EARLY_MODS[i]);
+            if (strcmp(clean, expected) == 0) has_early_mod[i] = 1;
         }
     }
 
@@ -591,9 +594,9 @@ static int filter_platform_cpio(const uint8_t *in, size_t in_len, Buf *out, int 
                     return -1;
                 }
             }
-            for (int i = 0; i < 3; i++) {
-                if (has_ese_mod[i] && !line_exists_in_buf(mods.data, mods.len, ESE_MODS[i])) {
-                    if (buf_append(&mods, ESE_MODS[i], strlen(ESE_MODS[i])) != 0 ||
+            for (int i = 0; i < 5; i++) {
+                if (has_early_mod[i] && !line_exists_in_buf(mods.data, mods.len, EARLY_MODS[i])) {
+                    if (buf_append(&mods, EARLY_MODS[i], strlen(EARLY_MODS[i])) != 0 ||
                         buf_append(&mods, "\n", 1) != 0) {
                         buf_free(&mods);
                         return -1;
