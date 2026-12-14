@@ -3,7 +3,7 @@
 on init
     setprop ro.hardware.gatekeeper mitee
     setprop persist.vendor.hostprocess.user_type 2
-    setprop twrp.drm.fast_mode 1
+    setprop twrp.drm.fast_mode 0
     setprop twrp.drm.direct_scanout 0
 
     # Allow kernel firmware_class to locate bundled touch & haptic firmware in /odm/firmware
@@ -21,9 +21,6 @@ on init
     mkdir /data/vendor/touch 0771 root root
     mkdir /data/vendor/bsplog 0775 root root
     mkdir /data/vendor/bsplog/touch 0775 root root
-
-    # Set comfortable initial backlight brightness
-    write /sys/class/leds/lcd-backlight/brightness 1024
 
 on fs
     # Wait for UFS bootdevice and create stable symlink
