@@ -109,7 +109,6 @@ BOARD_HAS_NO_SELECT_BUTTON := true
 BOARD_HAS_NO_REAL_SDCARD := true
 BOARD_SUPPRESS_SECURE_ERASE := true
 BOARD_ROOT_EXTRA_FOLDERS += \
-    persist \
     mnt/vendor/persist \
     mnt/vendor/mi_ext \
     my_product \
@@ -155,7 +154,6 @@ TW_THEME := portrait_hdpi
 TARGET_SCREEN_WIDTH := 1268
 TARGET_SCREEN_HEIGHT := 2756
 TW_FRAMERATE := 120
-TW_DRM_TWO_STAGE_MODESET := true
 TW_BRIGHTNESS_PATH := "/sys/class/leds/lcd-backlight/brightness"
 TW_MAX_BRIGHTNESS := 2047
 TW_DEFAULT_BRIGHTNESS := 1024
