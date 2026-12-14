@@ -88,13 +88,18 @@ on property:klee.touch.ready=1
     write /sys/class/touch/touch_dev/enable_touch_raw 0
     restart klee-touch-report
 
-# Wait until prepare-crypto.sh syncs the installed ROM's security patch & release props
-# and ensures /vendor is unmounted before launching MiTEE CAs (/vendor/bin/hw/*) + Weaver.
+# Wait until prepare-crypto.sh syncs the installed ROM's security patch, release props,
+# and Weaver backend (NXP eSE for Global vs MiWeaver for CN/HOS4) before launching HALs.
 on property:crypto.ready=1
     start vendor.secure_element_hal_service
     start vendor.keymint-mitee
     start vendor.gatekeeper_mitee
+
+on property:crypto.ready=1 && property:klee.weaver.mode=nxp
     start vendor.weaver_nxp
+
+on property:crypto.ready=1 && property:klee.weaver.mode=miweaver
+    start miweaver_hal_service
 
 # Map preloader_raw_a / preloader_raw_b for A/B OTA flashing (non-blocking)
 service create_pl_dev /system/bin/mtk_plpath_utils
@@ -182,11 +187,22 @@ service vendor.gatekeeper_mitee /vendor/bin/hw/android.hardware.gatekeeper-servi
     setenv LD_LIBRARY_PATH /system/lib64:/system/lib64/klee
     seclabel u:r:recovery:s0
 
-# NXP Weaver AIDL HAL (IWeaver/default via eSE/OMAPI for PIN/pattern/password throttling)
+# NXP Weaver AIDL HAL (IWeaver/default via eSE/OMAPI on Global HyperOS)
 service vendor.weaver_nxp /system/bin/android.hardware.weaver-service.nxp
     class core
     disabled
     user root
     group root
+    setenv LD_LIBRARY_PATH /system/lib64:/system/lib64/klee
+    seclabel u:r:recovery:s0
+
+# Xiaomi MiTEE Weaver AIDL HAL (IWeaver/default via MiTEE on CN / HyperOS 4 / port ROMs)
+# Must execute at /vendor/bin/hw/... so mitee.ko auth_ca_name() allows TA session auth
+# without colliding with AOSP's /odm/bin -> /vendor/odm/bin symlink.
+service miweaver_hal_service /vendor/bin/hw/android.hardware.weaver
+    class core
+    disabled
+    user root
+    group root system
     setenv LD_LIBRARY_PATH /system/lib64:/system/lib64/klee
     seclabel u:r:recovery:s0
