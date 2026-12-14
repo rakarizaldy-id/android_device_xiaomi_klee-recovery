@@ -28,6 +28,14 @@
         <fqname>IWeaver/default</fqname>
     </hal>
     <hal format="aidl">
+        <name>vendor.xiaomi.hardware.miauthsecretd</name>
+        <fqname>ICpaceService/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>vendor.xiaomi.hardware.oldcredential</name>
+        <fqname>IOldCredentialService/default</fqname>
+    </hal>
+    <hal format="aidl">
         <name>android.hardware.secure_element</name>
         <fqname>ISecureElement/eSE1</fqname>
     </hal>
