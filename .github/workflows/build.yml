@@ -156,12 +156,15 @@ jobs:
           repo manifest -r -o "$GITHUB_WORKSPACE/manifest-pinned.xml"
           df -h .
 
-      - name: Apply EROFS read-only mount fix (if not upstream) and free .repo
+      - name: Apply recovery patches and free .repo
         working-directory: src
         run: |
           if ! grep -q 'current_file_system_ == "erofs"' bootable/recovery/partition.cpp; then
             git -C bootable/recovery apply "$PWD/device/xiaomi/klee/patches/bootable_recovery/0001-partition-mount-erofs-read-only.patch" || \
               python3 -c 'p="bootable/recovery/partition.cpp"; s=open(p).read(); o="if (mount_read_only_) flags |= MS_RDONLY;"; n="if (mount_read_only_ || current_file_system_ == \"erofs\") flags |= MS_RDONLY;"; assert o in s; open(p,"w").write(s.replace(o,n,1))'
+          fi
+          if ! grep -q 'ro.twrp.maintainer' bootable/recovery/gui2/shell/splash.cpp; then
+            git -C bootable/recovery apply "$PWD/device/xiaomi/klee/patches/bootable_recovery/0002-gui2-splash-show-maintainer.patch"
           fi
           rm -rf .repo
           df -h .

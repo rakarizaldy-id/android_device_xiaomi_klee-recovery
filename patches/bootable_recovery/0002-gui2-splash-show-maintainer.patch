@@ -1,0 +1,46 @@
+From: Raka Rizaldy <rakarizaldy-id@users.noreply.github.com>
+Subject: [PATCH] gui2: show ro.twrp.maintainer credit on splash screen
+
+Render an optional maintainer credit line beneath the device label on the
+YARP boot splash when ro.twrp.maintainer is set.
+
+---
+diff --git a/gui2/shell/splash.cpp b/gui2/shell/splash.cpp
+index d10b27b..fb2c9a7 100644
+--- a/gui2/shell/splash.cpp
++++ b/gui2/shell/splash.cpp
+@@ -2,6 +2,9 @@
+ 
+ #include <algorithm>
+ #include <cstring>
++#include <string>
++
++#include <android-base/properties.h>
+ 
+ #include "core/ui_helpers.h"
+ #include "gui2_splash_assets.h"
+@@ -179,11 +182,21 @@ splash_view create_splash(const splash_options& options) {
+   gui2_core::disable_scrolling(view.bar_fill);
+ 
+   const int bottom = metrics.height * 6 / 100;
++  const int small_h = lv_font_get_line_height(options.small_font);
++  const int gap = gui2_core::ui_px(6);
++  int y = bottom;
++  const std::string maintainer = android::base::GetProperty("ro.twrp.maintainer", "");
++  if (!maintainer.empty()) {
++    const std::string credit = "Maintainer: " + maintainer;
++    lv_obj_t* credit_label = create_label(view.root, options.small_font, kDimText, credit.c_str());
++    lv_obj_align(credit_label, LV_ALIGN_BOTTOM_MID, 0, -y);
++    y += small_h + gap;
++  }
+   lv_obj_t* device = create_label(view.root, options.small_font, kDimText, options.device);
+-  lv_obj_align(device, LV_ALIGN_BOTTOM_MID, 0, -bottom);
++  lv_obj_align(device, LV_ALIGN_BOTTOM_MID, 0, -y);
++  y += small_h + gap;
+   lv_obj_t* version = create_label(view.root, options.text_font, kStatusText, options.version);
+-  lv_obj_align(version, LV_ALIGN_BOTTOM_MID, 0,
+-               -(bottom + lv_font_get_line_height(options.small_font) + gui2_core::ui_px(6)));
++  lv_obj_align(version, LV_ALIGN_BOTTOM_MID, 0, -y);
+   return view;
+ }
+ 

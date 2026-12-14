@@ -2,6 +2,7 @@
 
 on init
     setprop ro.hardware.gatekeeper mitee
+    setprop ro.twrp.maintainer "Raka Rizaldy"
     setprop persist.vendor.hostprocess.user_type 2
     setprop twrp.drm.fast_mode 0
     setprop twrp.drm.direct_scanout 0
