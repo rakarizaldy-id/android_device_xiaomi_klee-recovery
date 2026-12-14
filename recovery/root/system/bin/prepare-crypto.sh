@@ -89,5 +89,21 @@ if [ -f /prop.default ]; then
     [ -n "$FIRST_API" ] && sed -i "s/^ro\.product\.first_api_level=.*/ro.product.first_api_level=$FIRST_API/" /prop.default
 fi
 
-log_msg "Synced slot=$SLOT release=$RELEASE patch=$BUILD_PATCH vendor_patch=$VENDOR_PATCH first_api=$FIRST_API; setting crypto.ready=1"
+log_msg "Synced slot=$SLOT release=$RELEASE patch=$BUILD_PATCH vendor_patch=$VENDOR_PATCH first_api=$FIRST_API"
+
+# Wait until recovery finishes its initial /vendor probe (fstab.additional=1) and
+# unmounts /vendor so ramdisk /vendor/bin/hw/* (required by mitee.ko auth_ca_name)
+# and /vendor/mitee/ta/* are never shadowed or killed during startup.
+w=0
+while [ "$(getprop fstab.additional)" != "1" ] && [ $w -lt 30 ]; do
+    sleep 0.1
+    w=$((w + 1))
+done
+u=0
+while grep -qE ' /(vendor|odm) ' /proc/mounts 2>/dev/null && [ $u -lt 30 ]; do
+    sleep 0.1
+    u=$((u + 1))
+done
+
+log_msg "Setting crypto.ready=1 (waited ${w}00ms for fstab, ${u}00ms for /vendor unmount)"
 setprop crypto.ready 1
