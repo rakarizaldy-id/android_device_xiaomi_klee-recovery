@@ -38,6 +38,21 @@ fi
 work_dir="$(mktemp -d "${TMPDIR:-/tmp}/yarp-klee-vb.XXXXXX")"
 trap 'rm -rf "$work_dir"' EXIT
 
+# Ensure PLATFORM fstab is AVB-free and includes AVB-free mi_product entries before mi_ext
+PLATFORM_CPIO="${work_dir}/platform.cpio"
+PLATFORM_CLEAN_CPIO="${work_dir}/platform_clean.cpio"
+PLATFORM_FINAL_LZ4="${work_dir}/platform_final.cpio.lz4"
+"$LZ4_BIN" -d -f "$PLATFORM_LZ4" "$PLATFORM_CPIO"
+python3 - "$PLATFORM_CPIO" "$PLATFORM_CLEAN_CPIO" "${DEVICE_DIR}/tools/inject-into-stock-vendor-boot.py" <<'PY'
+import importlib.util, pathlib, sys
+in_cpio, out_cpio, helper_py = sys.argv[1], sys.argv[2], sys.argv[3]
+spec = importlib.util.spec_from_file_location("vb_helper", helper_py)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+pathlib.Path(out_cpio).write_bytes(mod.filter_platform_cpio(pathlib.Path(in_cpio).read_bytes()))
+PY
+"$LZ4_BIN" -l -12 -f "$PLATFORM_CLEAN_CPIO" "$PLATFORM_FINAL_LZ4"
+
 # Recompress recovery fragment losslessly with LZ4 legacy HC (-l -12) for optimal headroom
 RECOVERY_CPIO="${work_dir}/recovery.cpio"
 RECOVERY_LZ4="${work_dir}/recovery.cpio.lz4"
@@ -53,7 +68,7 @@ else
     cp -f "$RECOVERY_SRC" "$RECOVERY_LZ4"
 fi
 
-plat_bytes=$(stat -c '%s' "$PLATFORM_LZ4")
+plat_bytes=$(stat -c '%s' "$PLATFORM_FINAL_LZ4")
 rec_bytes=$(stat -c '%s' "$RECOVERY_LZ4")
 dtb_bytes=$(stat -c '%s' "$STOCK_DTB")
 echo "=== vendor_boot v4 size budget ==="
@@ -75,7 +90,7 @@ unsigned_img="${work_dir}/vendor_boot.img"
     --dtb_offset 0x07c88000 \
     --ramdisk_type platform \
     --ramdisk_name "" \
-    --vendor_ramdisk_fragment "$PLATFORM_LZ4" \
+    --vendor_ramdisk_fragment "$PLATFORM_FINAL_LZ4" \
     --ramdisk_type recovery \
     --ramdisk_name recovery \
     --vendor_ramdisk_fragment "$RECOVERY_LZ4" \

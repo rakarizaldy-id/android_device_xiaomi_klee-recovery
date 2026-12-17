@@ -10,6 +10,8 @@
  *   - Filters the PLATFORM fragment to keep ONLY first_stage_ramdisk/, lib/, and root fstab files
  *     (stripping MIUI stock recovery bloat so YARP always fits cleanly with zero hacks)
  *   - Strips all avb / avb=* / avb_keys=* flags from every fstab in PLATFORM
+ *   - Inserts AVB-free mi_product entries before mi_ext so HyperOS 4 first-stage init
+ *     does not inject avb=vbmeta entries when booting repacked super images on stock vbmeta
  *   - Ensures available eSE & touch modules (nxp_i2c.ko, p73.ko, tms_device_modules.ko,
  *     xiaomi_touch_klee.ko, nt38771_touch_klee.ko) are in lib/modules/modules.load.recovery
  *   - Injects the YARP RECOVERY fragment as vendor_ramdisk_type=RECOVERY (name="recovery")
@@ -746,8 +748,36 @@ static int cpio_append_entry(Buf *out, const char *name, uint32_t mode,
     return 0;
 }
 
-/* Strip all avb / avb=* / avb_keys=* flags from column 5 (fs_mgr_flags) of fstab lines */
+/* Check whether an fstab already defines a mi_product /mnt/vendor/mi_product entry */
+static int fstab_has_mi_product(const uint8_t *in, size_t in_len) {
+    size_t pos = 0;
+    while (pos < in_len) {
+        size_t s = pos;
+        while (pos < in_len && in[pos] != '\n') pos++;
+        size_t e = pos;
+        if (pos < in_len && in[pos] == '\n') pos++;
+        while (e > s && in[e - 1] == '\r') e--;
+        while (s < e && (in[s] == ' ' || in[s] == '\t')) s++;
+        if (s >= e || in[s] == '#') continue;
+        size_t c0s = s;
+        while (s < e && in[s] != ' ' && in[s] != '\t') s++;
+        size_t c0e = s;
+        while (s < e && (in[s] == ' ' || in[s] == '\t')) s++;
+        size_t c1s = s;
+        while (s < e && in[s] != ' ' && in[s] != '\t') s++;
+        size_t c1e = s;
+        if (c0e - c0s == 10 && memcmp(in + c0s, "mi_product", 10) == 0 &&
+            c1e - c1s == 22 && memcmp(in + c1s, "/mnt/vendor/mi_product", 22) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Strip all avb / avb=* / avb_keys=* flags from column 5 (fs_mgr_flags) of fstab lines,
+ * and insert AVB-free mi_product entries ahead of mi_ext when not already present. */
 static int strip_avb_from_fstab(const uint8_t *in, size_t in_len, Buf *out) {
+    int injected_mi_product = fstab_has_mi_product(in, in_len);
     size_t pos = 0;
     while (pos < in_len) {
         size_t line_start = pos;
@@ -786,6 +816,18 @@ static int strip_avb_from_fstab(const uint8_t *in, size_t in_len, Buf *out) {
         }
 
         if (ncol >= 5) {
+            if (!injected_mi_product &&
+                strcmp(cols[0], "mi_ext") == 0 &&
+                strcmp(cols[1], "/mnt/vendor/mi_ext") == 0) {
+                static const char MI_PRODUCT_LINES[] =
+                    "mi_product /mnt/vendor/mi_product erofs ro wait,slotselect,logical,first_stage_mount,nofail\n"
+                    "mi_product /mnt/vendor/mi_product ext4 ro wait,slotselect,logical,first_stage_mount,nofail\n";
+                if (buf_append(out, MI_PRODUCT_LINES, sizeof(MI_PRODUCT_LINES) - 1) != 0) {
+                    free(line);
+                    return -1;
+                }
+                injected_mi_product = 1;
+            }
             Buf new_flags = {0};
             char *f = cols[4];
             int first = 1;

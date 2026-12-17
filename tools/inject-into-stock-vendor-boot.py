@@ -10,6 +10,7 @@ as fragment 1 (RECOVERY).
 Requires: lz4, mkbootimg, avbtool in PATH (standard on Linux / WSL2 / GitHub Actions).
 """
 import argparse
+import gzip
 import shutil
 import struct
 import subprocess
@@ -38,6 +39,14 @@ def make_cpio_entry(name: str, mode: int, data: bytes = b"") -> bytes:
 
 
 def strip_avb_from_fstab(text: str) -> str:
+    has_mi_product = any(
+        len(ln.split()) >= 2
+        and ln.split()[0] == "mi_product"
+        and ln.split()[1] == "/mnt/vendor/mi_product"
+        for ln in text.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    )
+    injected = has_mi_product
     out_lines = []
     for line in text.splitlines():
         stripped = line.strip()
@@ -46,6 +55,14 @@ def strip_avb_from_fstab(text: str) -> str:
             continue
         parts = line.split()
         if len(parts) >= 5:
+            if not injected and parts[0] == "mi_ext" and parts[1] == "/mnt/vendor/mi_ext":
+                out_lines.append(
+                    "mi_product /mnt/vendor/mi_product erofs ro wait,slotselect,logical,first_stage_mount,nofail"
+                )
+                out_lines.append(
+                    "mi_product /mnt/vendor/mi_product ext4 ro wait,slotselect,logical,first_stage_mount,nofail"
+                )
+                injected = True
             flags = [
                 tok for tok in parts[4].split(",")
                 if tok and tok != "avb" and not tok.startswith("avb=") and not tok.startswith("avb_keys=")
@@ -58,9 +75,33 @@ def strip_avb_from_fstab(text: str) -> str:
 
 
 def filter_platform_cpio(cpio_bytes: bytes) -> bytes:
+    extra_mods = [
+        "nxp_i2c.ko", "p73.ko", "tms_device_modules.ko",
+        "xiaomi_touch_klee.ko", "nt38771_touch_klee.ko",
+    ]
+    present_mods = set()
     pos, n = 0, len(cpio_bytes)
+    while pos + 110 <= n:
+        if cpio_bytes[pos:pos + 6] not in (b"070701", b"070702"):
+            nxt = cpio_bytes.find(b"070701", pos + 1)
+            if nxt == -1:
+                break
+            pos = nxt
+            continue
+        hdr = cpio_bytes[pos:pos + 110].decode("ascii")
+        fsz = int(hdr[54:62], 16)
+        nsz = int(hdr[94:102], 16)
+        name = cpio_bytes[pos + 110:pos + 110 + nsz - 1].decode("utf-8", errors="replace")
+        dstart = align(pos + 110 + nsz, 4)
+        pos = align(dstart + fsz, 4)
+        if name == "TRAILER!!!":
+            break
+        clean = name.lstrip("/")
+        if clean.startswith("lib/modules/"):
+            present_mods.add(clean[len("lib/modules/"):])
+
+    pos = 0
     out = []
-    extra_mods = ["nxp_i2c.ko", "p73.ko", "tms_device_modules.ko"]
     while pos + 110 <= n:
         if cpio_bytes[pos:pos + 6] not in (b"070701", b"070702"):
             nxt = cpio_bytes.find(b"070701", pos + 1)
@@ -79,13 +120,30 @@ def filter_platform_cpio(cpio_bytes: bytes) -> bytes:
         if name == "TRAILER!!!":
             continue
         clean = name.lstrip("/")
-        if clean == "first_stage_ramdisk" or clean.startswith("first_stage_ramdisk/") or clean == "lib" or clean.startswith("lib/"):
-            if clean.startswith("first_stage_ramdisk/fstab."):
+        keep = (
+            clean == "first_stage_ramdisk"
+            or clean.startswith("first_stage_ramdisk/")
+            or clean == "lib"
+            or clean.startswith("lib/")
+            or clean == "overlay.d"
+            or clean.startswith("overlay.d/")
+            or clean.startswith("fstab.")
+            or clean.startswith("etc/fstab.")
+        )
+        if keep:
+            is_fstab = (
+                clean.startswith("first_stage_ramdisk/fstab.")
+                or clean.startswith("first_stage_ramdisk/system/etc/fstab.")
+                or clean.startswith("first_stage_ramdisk/vendor/etc/fstab.")
+                or clean.startswith("etc/fstab.")
+                or clean.startswith("fstab.")
+            )
+            if is_fstab and (mode & 0o170000) == 0o100000:
                 data = strip_avb_from_fstab(data.decode("utf-8", errors="replace")).encode("utf-8")
             elif clean == "lib/modules/modules.load.recovery":
                 lines = [ln.strip() for ln in data.decode("utf-8", errors="replace").splitlines() if ln.strip()]
                 for m in extra_mods:
-                    if m not in lines:
+                    if m in present_mods and m not in lines:
                         lines.append(m)
                 data = ("\n".join(lines) + "\n").encode("utf-8")
             out.append(make_cpio_entry(clean, mode, data))
@@ -128,8 +186,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="klee-inject-") as td:
         tdp = Path(td)
         (tdp / "plat.raw").write_bytes(plat_frag)
-        subprocess.run(["lz4", "-d", "-f", str(tdp / "plat.raw"), str(tdp / "plat.cpio")], check=True)
-        clean_cpio = filter_platform_cpio((tdp / "plat.cpio").read_bytes())
+        if plat_frag[:2] == b"\x1f\x8b":
+            plat_cpio = gzip.decompress(plat_frag)
+        else:
+            subprocess.run(["lz4", "-d", "-f", str(tdp / "plat.raw"), str(tdp / "plat.cpio")], check=True)
+            plat_cpio = (tdp / "plat.cpio").read_bytes()
+        clean_cpio = filter_platform_cpio(plat_cpio)
         (tdp / "plat_clean.cpio").write_bytes(clean_cpio)
         subprocess.run(["lz4", "-l", "-12", "-f", str(tdp / "plat_clean.cpio"), str(tdp / "plat_clean.lz4")], check=True)
         (tdp / "dtb.img").write_bytes(dtb_blob)
