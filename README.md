@@ -21,39 +21,51 @@ Device tree for building **YARP Recovery (`twrp-16.0`)** for **POCO X8 Pro / Red
 
 | File | Target ROM | Usage |
 | --- | --- | --- |
-| `YARP-twrp16-klee-<ver>-universal-installer.zip` | **Universal (All ROMs)** — HyperOS 3, HyperOS 4, Port ROMs (ColorOS / OriginOS / Flyme / OneUI), AOSP, Custom Kernels | **Recommended.** Flash in recovery to patch the installed ROM's `vendor_boot` in-place while preserving its kernel modules, DTB, and cmdline (supports LZ4 & GZIP ramdisks, strips AVB automatically). |
-| `YARP-twrp16-klee-<ver>-HOS3-vendor_boot.img` | **HyperOS 3** (Android 16, kernel `6.6.102`) | First-time Fastboot installation on HyperOS 3. |
-| `YARP-twrp16-klee-<ver>-HOS4-vendor_boot.img` | **HyperOS 4 (`OS4.0.8.0`)** (Android 17, kernel `6.6.118`) | First-time Fastboot installation on HyperOS 4. |
+| `YARP-twrp16-klee-<ver>-universal-installer.zip` | **Universal (All ROMs)** — HyperOS 3, HyperOS 4 Global/CN, Port ROMs (ColorOS / OriginOS / Flyme / OneUI), AOSP, Custom Kernels | **Recommended (in recovery).** Patches the installed ROM's `vendor_boot` in-place while preserving its kernel modules, DTB, and cmdline (supports LZ4 & GZIP, strips AVB, and adds AVB-free `mi_product` entries for HyperOS 4). |
+| `YARP-twrp16-klee-<ver>-pc-patcher.zip` | **Universal (All ROMs — from PC)** | Standalone Windows (`patch-vendor-boot.bat`) & Linux (`patch-vendor-boot.sh`) tool. Drag and drop ANY stock `vendor_boot.img` to generate a matching YARP `vendor_boot` image in seconds without Python or extra dependencies. |
+| `YARP-twrp16-klee-<ver>-HOS3-vendor_boot.img` | **HyperOS 3** (`OS3.0.305+`, Android 16) / AOSP on HOS3 vendor | First-time Fastboot installation on HyperOS 3. |
+| `YARP-twrp16-klee-<ver>-HOS4-Global-vendor_boot.img` | **HyperOS 4 Global** (`OS4.0.3.0.XPJMIXM`, Android 17) | First-time Fastboot installation on HyperOS 4 Global. |
+| `YARP-twrp16-klee-<ver>-HOS4-CN-vendor_boot.img` | **HyperOS 4 China** (`OS4.0.8.0.XPJCNXM`, Android 17) / Port ROMs on HOS4 CN | First-time Fastboot installation on HyperOS 4 CN. |
 
 ## Installation
 
 > [!WARNING]
-> Ensure your bootloader is unlocked and always back up your stock `vendor_boot.img` before flashing. Do not flash an `HOS3` `.img` onto HyperOS 4 (`OS4.0.8.0+`) or vice versa without using the universal installer ZIP, as out-of-tree kernel module CRCs differ between HyperOS 3 and HyperOS 4.
+> Ensure your bootloader is unlocked and always back up your stock `vendor_boot.img` before flashing. Match the prebuilt Fastboot `.img` to your ROM base (`HOS3`, `HOS4-Global`, or `HOS4-CN`), or use the **Universal Installer ZIP** / **PC Patcher** for any other ROM or OTA update so out-of-tree `/vendor_dlkm` kernel module CRCs stay aligned.
 
-### Option 1: Universal Installer ZIP (Recommended — HyperOS 3 / 4 / Ports / AOSP)
+### Option 1: Universal Installer ZIP (Recommended — All ROMs)
 
 If you already have a custom recovery installed, or immediately after flashing any ROM / OTA / custom kernel:
 
 1. Flash `YARP-twrp16-klee-<ver>-universal-installer.zip` in recovery.
 2. Reboot to recovery or system.
 
-### Option 2: First-Time Install via Fastboot
+### Option 2: Universal PC Patcher (Any ROM / Future OTA from PC)
 
-- **On HyperOS 3 (Android 16):**
+1. Extract `YARP-twrp16-klee-<ver>-pc-patcher.zip`.
+2. Drag and drop your ROM's stock `vendor_boot.img` onto `patch-vendor-boot.bat` (Windows) or run `./patch-vendor-boot.sh vendor_boot.img` (Linux/WSL).
+3. Flash the generated `*_YARP.img`:
+   ```bash
+   fastboot flash vendor_boot vendor_boot_YARP.img
+   fastboot reboot recovery
+   ```
+
+### Option 3: Prebuilt Fastboot Images
+
+- **HyperOS 3 (Android 16):**
   ```bash
   fastboot flash vendor_boot YARP-twrp16-klee-<ver>-HOS3-vendor_boot.img
   fastboot reboot recovery
   ```
-- **On HyperOS 4 (`OS4.0.8.0`, Android 17):**
+- **HyperOS 4 Global (`OS4.0.3.0.XPJMIXM`, Android 17):**
   ```bash
-  fastboot flash vendor_boot YARP-twrp16-klee-<ver>-HOS4-vendor_boot.img
+  fastboot flash vendor_boot YARP-twrp16-klee-<ver>-HOS4-Global-vendor_boot.img
   fastboot reboot recovery
   ```
-- **On Port ROMs (ColorOS / OriginOS / etc.), AOSP, or other HyperOS updates:**
-  1. Flash either `.img` via Fastboot to boot into YARP.
-  2. Inside YARP, flash your ROM's stock `vendor_boot.img` to the `Vendor Boot` partition.
-  3. **Before rebooting**, flash `YARP-twrp16-klee-<ver>-universal-installer.zip`.
-  4. Reboot to system.
+- **HyperOS 4 CN (`OS4.0.8.0.XPJCNXM`, Android 17):**
+  ```bash
+  fastboot flash vendor_boot YARP-twrp16-klee-<ver>-HOS4-CN-vendor_boot.img
+  fastboot reboot recovery
+  ```
 
 ### Restore Stock Recovery
 
