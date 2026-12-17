@@ -110,6 +110,7 @@ BOARD_HAS_NO_REAL_SDCARD := true
 BOARD_SUPPRESS_SECURE_ERASE := true
 BOARD_ROOT_EXTRA_FOLDERS += \
     mnt/vendor/persist \
+    mnt/vendor/mi_product \
     mnt/vendor/mi_ext \
     my_product \
     my_stock \

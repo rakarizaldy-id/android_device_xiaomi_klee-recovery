@@ -18,6 +18,8 @@ odm_dlkm        /odm_dlkm           erofs   ro                                  
 odm_dlkm        /odm_dlkm           ext4    ro                                                  wait,slotselect,logical
 system_dlkm     /system_dlkm        erofs   ro                                                  wait,slotselect,logical
 system_dlkm     /system_dlkm        ext4    ro                                                  wait,slotselect,logical
+mi_product      /mnt/vendor/mi_product erofs ro                                                 wait,slotselect,logical,nofail
+mi_product      /mnt/vendor/mi_product ext4 ro                                                  wait,slotselect,logical,nofail
 mi_ext          /mnt/vendor/mi_ext  erofs   ro                                                  wait,slotselect,logical,nofail
 mi_ext          /mnt/vendor/mi_ext  ext4    ro                                                  wait,slotselect,logical,nofail
 

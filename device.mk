@@ -49,6 +49,7 @@ AB_OTA_PARTITIONS += \
     mcf_ota \
     mcupm \
     mi_ext \
+    mi_product \
     modem \
     mvpu_algo \
     odm \
