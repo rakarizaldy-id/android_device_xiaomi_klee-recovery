@@ -101,6 +101,8 @@ jobs:
             src/device/xiaomi/klee/recovery/root/vendor/bin/hw/* \
             src/device/xiaomi/klee/tools/repack-vendor-boot.sh \
             src/device/xiaomi/klee/tools/build-universal-installer.sh \
+            src/device/xiaomi/klee/tools/build-pc-patcher.sh \
+            src/device/xiaomi/klee/tools/pc-patcher/patch-vendor-boot.sh \
             src/device/xiaomi/klee/tools/installer/update-binary \
             src/device/xiaomi/klee/tools/inject-into-stock-vendor-boot.py
 
@@ -110,6 +112,7 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends \
             bc bison build-essential ccache curl file flex fontconfig \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross linux-libc-dev-arm64-cross \
+            mingw-w64 \
             git gnupg gperf \
             libc6-dev-i386 libgl1-mesa-dev libx11-dev libxml2-utils lib32z1-dev \
             lz4 python3 rsync unzip xsltproc xxd zip zlib1g-dev
@@ -124,6 +127,8 @@ jobs:
         run: |
           bash -n src/device/xiaomi/klee/tools/repack-vendor-boot.sh
           bash -n src/device/xiaomi/klee/tools/build-universal-installer.sh
+          bash -n src/device/xiaomi/klee/tools/build-pc-patcher.sh
+          bash -n src/device/xiaomi/klee/tools/pc-patcher/patch-vendor-boot.sh
           sh -n src/device/xiaomi/klee/recovery/root/system/bin/load-touch.sh
           sh -n src/device/xiaomi/klee/recovery/root/system/bin/prepare-crypto.sh
           sh -n src/device/xiaomi/klee/tools/installer/update-binary
@@ -137,14 +142,18 @@ jobs:
           SRC="src/device/xiaomi/klee/tools/yarp_vb_repack/yarp_vb_repack.c"
           gcc -O2 -Wall -Wextra -Werror -I"$LZ4" -c "$SRC" -o "$pf/h.o"
           aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -I"$LZ4" -c "$SRC" -o "$pf/a.o"
+          x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -D__USE_MINGW_ANSI_STDIO=1 -I"$LZ4" -c "$SRC" -o "$pf/w.o"
           for f in lz4.c lz4hc.c lz4frame.c xxhash.c; do
             gcc -O2 -w -I"$LZ4" -c "$LZ4/$f" -o "$pf/h_${f%.c}.o"
             aarch64-linux-gnu-gcc -O2 -w -I"$LZ4" -c "$LZ4/$f" -o "$pf/a_${f%.c}.o"
+            x86_64-w64-mingw32-gcc -O2 -w -I"$LZ4" -c "$LZ4/$f" -o "$pf/w_${f%.c}.o"
           done
-          gcc -O2 "$pf"/h*.o -o "$pf/repack_host"
+          gcc -O2 -static -s "$pf"/h*.o -o "$pf/repack_host"
           aarch64-linux-gnu-gcc -O2 -static -s "$pf"/a*.o -o "$pf/repack_arm64"
+          x86_64-w64-mingw32-gcc -O2 -static -s "$pf"/w*.o -o "$pf/repack_win64.exe"
           file "$pf/repack_arm64" | tee /dev/stderr | grep -q 'ARM aarch64'
           file "$pf/repack_arm64" | grep -q 'statically linked'
+          file "$pf/repack_win64.exe" | tee /dev/stderr | grep -q 'PE32+'
           # Self-test LZ4, single-member GZIP, and multi-member GZIP PLATFORM ramdisks
           lz4 -d -f src/device/xiaomi/klee/prebuilt/vendor_ramdisk_platform.cpio.lz4 "$pf/plat.cpio"
           gzip -9 -c "$pf/plat.cpio" > "$pf/plat.cpio.gz"
@@ -187,7 +196,41 @@ jobs:
               outs.append(open(out_vb, "rb").read())
           assert outs[0] == outs[1] == outs[2], "GZIP and LZ4 repacked outputs differ!"
           assert len(outs[1]) == 67108864 and outs[1][-64:-60] == b"AVBf"
-          print("yarp_vb_repack LZ4 + GZIP + multi-member GZIP self-test: IDENTICAL & PASSED!")
+          # Verify mi_product entries are inserted AVB-free ahead of mi_ext and repack is idempotent
+          repack2 = os.path.join(pf, "out_idempotent.img")
+          subprocess.run([os.path.join(pf, "repack_host"), os.path.join(pf, "out_lz4.img"), os.path.join(pf, "dummy_rec.lz4"), repack2], check=True)
+          assert open(repack2, "rb").read() == outs[0], "Repack is not idempotent!"
+          b = outs[0]
+          ps = struct.unpack_from("<I", b, 12)[0]
+          vrs = struct.unpack_from("<I", b, 24)[0]
+          hdr_sz, dtbs = struct.unpack_from("<II", b, 2096)
+          align = lambda x: (x + ps - 1) & ~(ps - 1)
+          vram_off = align(hdr_sz)
+          tbl_off = vram_off + align(vrs) + align(dtbs)
+          f0_sz, f0_off = struct.unpack_from("<II", b, tbl_off)
+          open(os.path.join(pf, "f0.lz4"), "wb").write(b[vram_off + f0_off:vram_off + f0_off + f0_sz])
+          subprocess.run(["lz4", "-d", "-f", os.path.join(pf, "f0.lz4"), os.path.join(pf, "f0.cpio")], check=True)
+          fc = open(os.path.join(pf, "f0.cpio"), "rb").read()
+          pos, fstab_txt = 0, None
+          while pos + 110 <= len(fc):
+              if fc[pos:pos+6] != b"070701": break
+              fsz = int(fc[pos+54:pos+62], 16); nsz = int(fc[pos+94:pos+102], 16)
+              fn = fc[pos+110:pos+110+nsz-1].decode("utf-8", "ignore").lstrip("/")
+              ds = (pos + 110 + nsz + 3) & ~3; dat = fc[ds:ds+fsz]; pos = (ds + fsz + 3) & ~3
+              if fn == "TRAILER!!!": break
+              if fn == "first_stage_ramdisk/fstab.mt6899":
+                  fstab_txt = dat.decode("utf-8", "replace")
+          assert fstab_txt is not None, "Missing first_stage_ramdisk/fstab.mt6899"
+          lines = [ln.strip() for ln in fstab_txt.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+          for ln in lines:
+              cols = ln.split()
+              if len(cols) >= 5:
+                  toks = cols[4].split(",")
+                  assert not any(t == "avb" or t.startswith("avb=") or t.startswith("avb_keys=") for t in toks), f"AVB flag remained: {ln}"
+          mp_idxs = [i for i, ln in enumerate(lines) if ln.startswith("mi_product /mnt/vendor/mi_product ")]
+          me_idxs = [i for i, ln in enumerate(lines) if ln.startswith("mi_ext /mnt/vendor/mi_ext ")]
+          assert len(mp_idxs) == 2 and me_idxs and max(mp_idxs) < min(me_idxs), f"Bad mi_product ordering: {mp_idxs} vs {me_idxs}"
+          print("yarp_vb_repack LZ4 + GZIP + mi_product + idempotency self-test: PASSED!")
           PY
           echo "Pre-flight verification PASSED!"
 
@@ -289,13 +332,14 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-${{ env.LUNCH_TARGET }}-${{ github.run_id }}-${{ github.run_attempt }}-2
 
-      - name: Repack dual-fragment vendor_boot v4 & universal installer ZIP
+      - name: Repack dual-fragment vendor_boot v4, universal ZIP & PC patcher
         id: pack
         run: |
           mkdir -p dist
           tag="${{ inputs.release_tag || format('ci-{0}', github.run_number) }}"
-          img_name="YARP-twrp16-klee-${tag}-vendor_boot.img"
+          img_name="YARP-twrp16-klee-${tag}-HOS3-vendor_boot.img"
           zip_name="YARP-twrp16-klee-${tag}-universal-installer.zip"
+          pc_name="YARP-twrp16-klee-${tag}-pc-patcher.zip"
           bash src/device/xiaomi/klee/tools/repack-vendor-boot.sh \
             "$PWD/src/out/target/product/klee" \
             "$PWD/dist/${img_name}"
@@ -304,10 +348,15 @@ jobs:
             "$PWD/dist/yarp-klee-recovery-fragment.cpio.lz4" \
             "$PWD/dist/${zip_name}" \
             "$PWD/dist/${img_name}"
-          (cd dist && sha256sum "${img_name}" "${zip_name}" yarp-klee-recovery-fragment.cpio.lz4 > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          bash src/device/xiaomi/klee/tools/build-pc-patcher.sh \
+            "$PWD/dist/yarp-klee-recovery-fragment.cpio.lz4" \
+            "$PWD/dist/${pc_name}" \
+            "$PWD/dist/${img_name}"
+          (cd dist && sha256sum "${img_name}" "${zip_name}" "${pc_name}" yarp-klee-recovery-fragment.cpio.lz4 > SHA256SUMS.txt && cat SHA256SUMS.txt)
           cp manifest-pinned.xml dist/
           echo "name=${img_name}" >> "$GITHUB_OUTPUT"
           echo "zip=${zip_name}" >> "$GITHUB_OUTPUT"
+          echo "pc=${pc_name}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
       - name: Upload build logs
@@ -339,4 +388,5 @@ jobs:
             --notes "YARP Recovery (twrp-16.0 / Android 16) for POCO X8 Pro / Redmi Turbo 5 (klee). Flash \`${{ steps.pack.outputs.zip }}\` in recovery for any ROM (HyperOS, port ROMs, AOSP, custom kernels), or \`fastboot flash vendor_boot_ab ${{ steps.pack.outputs.name }}\` on stock HyperOS." \
             "dist/${{ steps.pack.outputs.name }}" \
             "dist/${{ steps.pack.outputs.zip }}" \
+            "dist/${{ steps.pack.outputs.pc }}" \
             "dist/SHA256SUMS.txt"
