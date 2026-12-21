@@ -211,7 +211,7 @@ jobs:
           open(os.path.join(pf, "f0.lz4"), "wb").write(b[vram_off + f0_off:vram_off + f0_off + f0_sz])
           subprocess.run(["lz4", "-d", "-f", os.path.join(pf, "f0.lz4"), os.path.join(pf, "f0.cpio")], check=True)
           fc = open(os.path.join(pf, "f0.cpio"), "rb").read()
-          pos, fstab_txt = 0, None
+          pos, fstab_txt, mtu3_ko = 0, None, None
           while pos + 110 <= len(fc):
               if fc[pos:pos+6] != b"070701": break
               fsz = int(fc[pos+54:pos+62], 16); nsz = int(fc[pos+94:pos+102], 16)
@@ -220,7 +220,12 @@ jobs:
               if fn == "TRAILER!!!": break
               if fn == "first_stage_ramdisk/fstab.mt6899":
                   fstab_txt = dat.decode("utf-8", "replace")
+              elif fn == "lib/modules/mtu3.ko":
+                  mtu3_ko = dat
           assert fstab_txt is not None, "Missing first_stage_ramdisk/fstab.mt6899"
+          assert mtu3_ko is not None, "Missing lib/modules/mtu3.ko"
+          # Confirm ssusb_set_mode offload-wait CBZ was patched to NOP (0xd503201f)
+          assert bytes.fromhex("68b2433968000034687e40f91f2003d5") in mtu3_ko, "mtu3.ko OTG offload bypass NOP not found!"
           lines = [ln.strip() for ln in fstab_txt.splitlines() if ln.strip() and not ln.strip().startswith("#")]
           for ln in lines:
               cols = ln.split()
