@@ -128,7 +128,8 @@ BOARD_ROOT_EXTRA_FOLDERS += \
     product_h \
     preas \
     cust \
-    version
+    version \
+    usbotg
 
 # A/B OTA
 AB_OTA_UPDATER := true

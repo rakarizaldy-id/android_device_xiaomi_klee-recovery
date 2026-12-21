@@ -8,4 +8,3 @@
 /vbmeta_vendor  emmc    /dev/block/by-name/vbmeta_vendor    flags=display="VBMeta Vendor";backup=1;flashimg=1;slotselect
 /metadata       f2fs    /dev/block/by-name/metadata         flags=display="Metadata"
 /logo           emmc    /dev/block/by-name/logo             flags=display="Logo";backup=1;flashimg=1;slotselect
-/usb_otg        auto    /dev/block/sdg1 /dev/block/sdg      flags=display="USB-OTG";storage;wipeingui;removable;fsflags="utf8"
