@@ -12,6 +12,8 @@
  *   - Strips all avb / avb=* / avb_keys=* flags from every fstab in PLATFORM
  *   - Inserts AVB-free mi_product entries before mi_ext so HyperOS 4 first-stage init
  *     does not inject avb=vbmeta entries when booting repacked super images on stock vbmeta
+ *   - Patches lib/modules/mtu3.ko ssusb_set_mode() to skip the usb_offload readiness wait
+ *     when usb_offload.ko is absent in recovery so USB-OTG host mode switches cleanly
  *   - Ensures available eSE & touch modules (nxp_i2c.ko, p73.ko, tms_device_modules.ko,
  *     xiaomi_touch_klee.ko, nt38771_touch_klee.ko) are in lib/modules/modules.load.recovery
  *   - Injects the YARP RECOVERY fragment as vendor_ramdisk_type=RECOVERY (name="recovery")
@@ -99,6 +101,10 @@ static uint16_t rd_le16(const uint8_t *p) {
 
 static uint32_t rd_le32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t rd_le64(const uint8_t *p) {
+    return (uint64_t)rd_le32(p) | ((uint64_t)rd_le32(p + 4) << 32);
 }
 
 static void wr_le32(uint8_t *p, uint32_t v) {
@@ -904,6 +910,136 @@ static int is_fstab_path(const char *clean) {
             strncmp(clean, "fstab.", 6) == 0);
 }
 
+/*
+ * Patch MediaTek mtu3.ko ssusb_set_mode() so USB-OTG host mode does not abort
+ * with "offload not ready" when usb_offload.ko (/vendor_dlkm) is absent in recovery.
+ * Replaces the single `CBZ Xn, <offload_not_ready>` branch with NOP (0xd503201f).
+ * Returns: 1 if patched, 0 if already patched or pattern absent (non-fatal).
+ */
+static int patch_mtu3_otg_offload(uint8_t *ko, size_t len) {
+    if (len < 64 || memcmp(ko, "\x7f" "ELF", 4) != 0 || ko[4] != 2 || ko[5] != 1) return 0;
+    if (rd_le16(ko + 16) != 1 || rd_le16(ko + 18) != 183) return 0; /* ET_REL, EM_AARCH64 */
+
+    uint64_t shoff = rd_le64(ko + 40);
+    uint16_t shent = rd_le16(ko + 58);
+    uint16_t shnum = rd_le16(ko + 60);
+    uint16_t shstrndx = rd_le16(ko + 62);
+    if (shent < 64 || shnum == 0 || shstrndx >= shnum) return 0;
+    if (shoff > len || (uint64_t)shnum * shent > len - shoff) return 0;
+
+    const uint8_t *shstr_hdr = ko + shoff + (size_t)shstrndx * shent;
+    uint64_t shstr_off = rd_le64(shstr_hdr + 24);
+    uint64_t shstr_sz = rd_le64(shstr_hdr + 32);
+    if (shstr_off > len || shstr_sz > len - shstr_off) return 0;
+
+    int text_idx = -1, sym_idx = -1, rela_idx = -1;
+    for (uint16_t i = 0; i < shnum; i++) {
+        const uint8_t *sh = ko + shoff + (size_t)i * shent;
+        uint32_t sh_name = rd_le32(sh + 0);
+        uint32_t sh_type = rd_le32(sh + 4);
+        if (sh_name < shstr_sz) {
+            const char *nm = (const char *)(ko + shstr_off + sh_name);
+            size_t maxn = (size_t)(shstr_sz - sh_name);
+            if (strncmp(nm, ".text", maxn) == 0 && (maxn == 5 || nm[5] == '\0')) text_idx = (int)i;
+            else if (strncmp(nm, ".rela.text", maxn) == 0 && (maxn == 10 || nm[10] == '\0')) rela_idx = (int)i;
+        }
+        if (sh_type == 2U) sym_idx = (int)i; /* SHT_SYMTAB */
+    }
+    if (text_idx < 0 || sym_idx < 0 || rela_idx < 0) return 0;
+
+    const uint8_t *text_sh = ko + shoff + (size_t)text_idx * shent;
+    uint64_t text_off = rd_le64(text_sh + 24);
+    uint64_t text_sz = rd_le64(text_sh + 32);
+    if (text_off > len || text_sz > len - text_off) return 0;
+
+    const uint8_t *sym_sh = ko + shoff + (size_t)sym_idx * shent;
+    uint64_t sym_off = rd_le64(sym_sh + 24);
+    uint64_t sym_sz = rd_le64(sym_sh + 32);
+    uint32_t str_idx = rd_le32(sym_sh + 40);
+    if (sym_off > len || sym_sz > len - sym_off || str_idx >= shnum) return 0;
+
+    const uint8_t *str_sh = ko + shoff + (size_t)str_idx * shent;
+    uint64_t str_off = rd_le64(str_sh + 24);
+    uint64_t str_sz = rd_le64(str_sh + 32);
+    if (str_off > len || str_sz > len - str_off) return 0;
+
+    uint64_t fn_off = 0, fn_sz = 0;
+    uint64_t nsyms = sym_sz / 24ULL;
+    for (uint64_t i = 0; i < nsyms; i++) {
+        const uint8_t *sy = ko + sym_off + (size_t)(i * 24ULL);
+        uint32_t st_name = rd_le32(sy + 0);
+        uint16_t st_shndx = rd_le16(sy + 6);
+        if ((int)st_shndx != text_idx || st_name >= str_sz) continue;
+        const char *sn = (const char *)(ko + str_off + st_name);
+        size_t maxs = (size_t)(str_sz - st_name);
+        if (strncmp(sn, "ssusb_set_mode", maxs) == 0 && (maxs == 14 || sn[14] == '\0')) {
+            fn_off = rd_le64(sy + 8);
+            fn_sz = rd_le64(sy + 16);
+            break;
+        }
+    }
+    if (fn_sz < 16 || fn_off > text_sz || fn_sz > text_sz - fn_off) return 0;
+
+    /* Locate any .rela.text reference inside ssusb_set_mode pointing to "offload not ready" */
+    const uint8_t *rela_sh = ko + shoff + (size_t)rela_idx * shent;
+    uint64_t rela_off = rd_le64(rela_sh + 24);
+    uint64_t rela_sz = rd_le64(rela_sh + 32);
+    if (rela_off > len || rela_sz > len - rela_off) return 0;
+
+    uint64_t offload_ref_off = 0;
+    for (uint64_t ro = 0; ro + 24ULL <= rela_sz; ro += 24ULL) {
+        const uint8_t *re = ko + rela_off + (size_t)ro;
+        uint64_t r_off = rd_le64(re + 0);
+        if (r_off < fn_off || r_off >= fn_off + fn_sz) continue;
+        uint64_t r_info = rd_le64(re + 8);
+        int64_t r_addend = (int64_t)rd_le64(re + 16);
+        uint64_t r_sym = r_info >> 32;
+        if (r_sym >= nsyms) continue;
+        const uint8_t *sy = ko + sym_off + (size_t)(r_sym * 24ULL);
+        uint16_t ssec = rd_le16(sy + 6);
+        uint64_t sval = rd_le64(sy + 8);
+        if (ssec >= shnum) continue;
+        const uint8_t *tsh = ko + shoff + (size_t)ssec * shent;
+        uint64_t toff = rd_le64(tsh + 24);
+        uint64_t tsz = rd_le64(tsh + 32);
+        if (r_addend < 0) continue;
+        uint64_t rel_pos = sval + (uint64_t)r_addend;
+        if (toff > len || tsz > len - toff || rel_pos + 17ULL > tsz) continue;
+        if (memcmp(ko + toff + rel_pos, "offload not ready", 17) == 0) {
+            offload_ref_off = r_off;
+            break;
+        }
+    }
+    if (offload_ref_off == 0) return 0;
+
+    /* Match: LDRB Wt,[Xn,#imm]; CBZ Wt,+12; LDR Xm,[Xn,#imm]; CBZ Xm, <near offload_ref_off> */
+    for (uint64_t off = fn_off; off + 16ULL <= fn_off + fn_sz; off += 4ULL) {
+        uint32_t i0 = rd_le32(ko + text_off + off);
+        uint32_t i1 = rd_le32(ko + text_off + off + 4ULL);
+        uint32_t i2 = rd_le32(ko + text_off + off + 8ULL);
+        uint32_t i3 = rd_le32(ko + text_off + off + 12ULL);
+        if ((i0 & 0xFFC00000U) != 0x39400000U) continue; /* LDRB Wt, [Xn, #imm] */
+        if ((i1 & 0xFF000000U) != 0x34000000U) continue; /* CBZ Wt, #imm19 */
+        if ((i1 & 0x1FU) != (i0 & 0x1FU)) continue;
+        if (((i1 >> 5) & 0x7FFFFU) != 3U) continue;      /* +12 bytes (to off+16) */
+        if ((i2 & 0xFFC00000U) != 0xF9400000U) continue; /* LDR Xm, [Xn, #imm] */
+        if (((i2 >> 5) & 0x1FU) != ((i0 >> 5) & 0x1FU)) continue; /* same base Xn */
+        if (i3 == 0xD503201FU) return 0;                 /* already patched (idempotent) */
+        if ((i3 & 0xFF000000U) != 0xB4000000U) continue; /* CBZ Xm, #imm19 */
+        if ((i3 & 0x1FU) != (i2 & 0x1FU)) continue;
+        int32_t imm19 = (int32_t)((i3 >> 5) & 0x7FFFFU);
+        if (imm19 & 0x40000) imm19 -= 0x80000;
+        int64_t target = (int64_t)(off + 12ULL) + (int64_t)imm19 * 4LL;
+        if (target >= (int64_t)fn_off &&
+            target <= (int64_t)offload_ref_off &&
+            (int64_t)offload_ref_off - target <= 32LL) {
+            wr_le32(ko + text_off + off + 12ULL, 0xD503201FU); /* NOP */
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int line_exists_in_buf(const uint8_t *buf, size_t len, const char *needle) {
     size_t nlen = strlen(needle);
     size_t pos = 0;
@@ -1007,6 +1143,18 @@ static int filter_platform_cpio(const uint8_t *in, size_t in_len, Buf *out, int 
             }
             int rc = cpio_append_entry(out, clean, mode, mods.data, mods.len);
             buf_free(&mods);
+            if (rc != 0) return -1;
+            count++;
+        } else if ((mode & 0170000U) == 0100000U &&
+                   strcmp(clean, "lib/modules/mtu3.ko") == 0) {
+            uint8_t *ko_copy = (uint8_t *)malloc(fsz > 0 ? fsz : 1);
+            if (!ko_copy) return -1;
+            if (fsz > 0) memcpy(ko_copy, data, fsz);
+            if (patch_mtu3_otg_offload(ko_copy, fsz) > 0) {
+                printf("Patched lib/modules/mtu3.ko (ssusb_set_mode USB-OTG offload wait bypassed)\n");
+            }
+            int rc = cpio_append_entry(out, clean, mode, ko_copy, fsz);
+            free(ko_copy);
             if (rc != 0) return -1;
             count++;
         } else {

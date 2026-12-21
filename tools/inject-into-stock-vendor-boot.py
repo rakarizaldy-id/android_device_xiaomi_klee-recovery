@@ -74,6 +74,82 @@ def strip_avb_from_fstab(text: str) -> str:
     return "\n".join(out_lines) + "\n"
 
 
+def patch_mtu3_otg_offload(ko_bytes: bytes) -> bytes:
+    if len(ko_bytes) < 64 or ko_bytes[:4] != b"\x7fELF" or ko_bytes[4] != 2 or ko_bytes[5] != 1:
+        return ko_bytes
+    e_type, e_machine = struct.unpack_from("<HH", ko_bytes, 16)
+    if e_type != 1 or e_machine != 183:
+        return ko_bytes
+    shoff = struct.unpack_from("<Q", ko_bytes, 40)[0]
+    shent, shnum, shstrndx = struct.unpack_from("<HHH", ko_bytes, 58)
+    if shent < 64 or shnum == 0 or shstrndx >= shnum or shoff + shnum * shent > len(ko_bytes):
+        return ko_bytes
+    shs = [struct.unpack_from("<IIQQQQIIQQ", ko_bytes, shoff + i * shent) for i in range(shnum)]
+    shstr = ko_bytes[shs[shstrndx][4]:shs[shstrndx][4] + shs[shstrndx][5]]
+    sec_names = [shstr[sh[0]:shstr.find(b"\x00", sh[0])].decode("ascii", "ignore") for sh in shs]
+    if ".text" not in sec_names or ".rela.text" not in sec_names:
+        return ko_bytes
+    text_idx = sec_names.index(".text")
+    rela_idx = sec_names.index(".rela.text")
+    sym_idxs = [i for i, sh in enumerate(shs) if sh[1] == 2]
+    if not sym_idxs:
+        return ko_bytes
+    sym_sh = shs[sym_idxs[0]]
+    str_sh = shs[sym_sh[6]]
+    strtab = ko_bytes[str_sh[4]:str_sh[4] + str_sh[5]]
+    text_off, text_sz = shs[text_idx][4], shs[text_idx][5]
+    syms = []
+    fn_off = fn_sz = 0
+    for off in range(0, sym_sh[5], 24):
+        st_name, _, _, st_shndx, st_value, st_size = struct.unpack_from("<IBBHQQ", ko_bytes, sym_sh[4] + off)
+        sn = strtab[st_name:strtab.find(b"\x00", st_name)].decode("ascii", "ignore")
+        syms.append((st_shndx, st_value))
+        if st_shndx == text_idx and sn == "ssusb_set_mode":
+            fn_off, fn_sz = st_value, st_size
+    if fn_sz < 16 or fn_off + fn_sz > text_sz:
+        return ko_bytes
+    rela_sh = shs[rela_idx]
+    offload_ref_off = 0
+    for off in range(0, rela_sh[5], 24):
+        r_off, r_info, r_addend = struct.unpack_from("<QQq", ko_bytes, rela_sh[4] + off)
+        if not (fn_off <= r_off < fn_off + fn_sz):
+            continue
+        r_sym = r_info >> 32
+        if r_sym >= len(syms) or r_addend < 0:
+            continue
+        ssec, sval = syms[r_sym]
+        if ssec >= len(shs):
+            continue
+        toff, tsz = shs[ssec][4], shs[ssec][5]
+        rel_pos = sval + r_addend
+        if rel_pos + 17 <= tsz and ko_bytes[toff + rel_pos:toff + rel_pos + 17] == b"offload not ready":
+            offload_ref_off = r_off
+            break
+    if not offload_ref_off:
+        return ko_bytes
+    out = bytearray(ko_bytes)
+    for off in range(fn_off, fn_off + fn_sz - 12, 4):
+        i0, i1, i2, i3 = struct.unpack_from("<4I", out, text_off + off)
+        if (i0 & 0xFFC00000) != 0x39400000:
+            continue
+        if (i1 & 0xFF000000) != 0x34000000 or (i1 & 0x1F) != (i0 & 0x1F) or ((i1 >> 5) & 0x7FFFF) != 3:
+            continue
+        if (i2 & 0xFFC00000) != 0xF9400000 or ((i2 >> 5) & 0x1F) != ((i0 >> 5) & 0x1F):
+            continue
+        if i3 == 0xD503201F:
+            return ko_bytes
+        if (i3 & 0xFF000000) != 0xB4000000 or (i3 & 0x1F) != (i2 & 0x1F):
+            continue
+        imm19 = (i3 >> 5) & 0x7FFFF
+        if imm19 & 0x40000:
+            imm19 -= 0x80000
+        target = off + 12 + imm19 * 4
+        if fn_off <= target <= offload_ref_off and offload_ref_off - target <= 32:
+            struct.pack_into("<I", out, text_off + off + 12, 0xD503201F)
+            return bytes(out)
+    return ko_bytes
+
+
 def filter_platform_cpio(cpio_bytes: bytes) -> bytes:
     extra_mods = [
         "nxp_i2c.ko", "p73.ko", "tms_device_modules.ko",
@@ -146,6 +222,8 @@ def filter_platform_cpio(cpio_bytes: bytes) -> bytes:
                     if m in present_mods and m not in lines:
                         lines.append(m)
                 data = ("\n".join(lines) + "\n").encode("utf-8")
+            elif clean == "lib/modules/mtu3.ko" and (mode & 0o170000) == 0o100000:
+                data = patch_mtu3_otg_offload(data)
             out.append(make_cpio_entry(clean, mode, data))
     out.append(make_cpio_entry("TRAILER!!!", 0, b""))
     return b"".join(out)
