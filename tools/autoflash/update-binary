@@ -1,0 +1,252 @@
+#!/sbin/sh
+# SPDX-License-Identifier: Apache-2.0
+# YARP AutoFlash Partition Helper for POCO X8 Pro / Redmi Turbo 5 (klee)
+# Scans the directory containing this ZIP (default: /sdcard/YARP Recovery/)
+# for *.img files and flashes them directly on-device with automatic super
+# dynamic partition resizing via lptools (raw and Android sparse images).
+
+export PATH="/sbin:/system/bin:/vendor/bin:$PATH"
+OUTFD="$2"
+ZIPFILE="$3"
+
+ui_print() {
+    if [ -n "$OUTFD" ] && [ -e "/proc/self/fd/$OUTFD" ]; then
+        printf 'ui_print %s\nui_print\n' "$1" > "/proc/self/fd/$OUTFD"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+abort() {
+    ui_print "! ERROR: $1"
+    exit 1
+}
+
+ui_print "========================================="
+ui_print "  YARP AutoFlash Partition (klee)"
+ui_print "========================================="
+
+# Determine scan directory (same folder as this ZIP, fallback to /data/media/0/YARP Recovery)
+SCAN_DIR="$(dirname "$ZIPFILE" 2>/dev/null)"
+FOUND_ANY=0
+if [ -n "$SCAN_DIR" ] && [ -d "$SCAN_DIR" ]; then
+    for f in "$SCAN_DIR"/*.img "$SCAN_DIR"/*.IMG; do
+        [ -f "$f" ] && { FOUND_ANY=1; break; }
+    done
+fi
+if [ "$FOUND_ANY" -eq 0 ] && [ -d "/data/media/0/YARP Recovery" ]; then
+    SCAN_DIR="/data/media/0/YARP Recovery"
+    for f in "$SCAN_DIR"/*.img "$SCAN_DIR"/*.IMG; do
+        [ -f "$f" ] && { FOUND_ANY=1; break; }
+    done
+fi
+
+if [ "$FOUND_ANY" -eq 0 ]; then
+    ui_print "- No .img files found in:"
+    ui_print "  $SCAN_DIR"
+    ui_print "- Drop partition .img files (e.g. product.img,"
+    ui_print "  system.img, vendor.img, mi_product.img, boot.img)"
+    ui_print "  into /sdcard/YARP Recovery/ and flash this ZIP."
+    exit 0
+fi
+
+# Detect active A/B slot
+SLOT="$(getprop ro.boot.slot_suffix 2>/dev/null)"
+if [ -z "$SLOT" ] && command -v bootctl >/dev/null 2>&1; then
+    SLOT_NUM="$(bootctl get-current-slot 2>/dev/null)"
+    case "$SLOT_NUM" in
+        0) SLOT="_a" ;;
+        1) SLOT="_b" ;;
+    esac
+fi
+[ -n "$SLOT" ] || abort "Could not detect active A/B slot"
+
+ui_print "- Source folder: $SCAN_DIR"
+ui_print "- Active slot  : $SLOT"
+
+# Check for active Virtual A/B COW snapshots
+HAS_COW=0
+if command -v dmctl >/dev/null 2>&1; then
+    dmctl list targets 2>/dev/null | grep -q -- '-cow' && HAS_COW=1
+fi
+for c in /dev/block/mapper/*-cow; do
+    [ -e "$c" ] && HAS_COW=1
+done
+
+is_logical_part() {
+    case "$1" in
+        system|system_ext|product|vendor|odm|vendor_dlkm|odm_dlkm|system_dlkm|\
+        mi_product|mi_ext|my_product|my_stock|my_heytap|my_bigball|my_carrier|\
+        my_region|my_engineering|my_company|my_preload|my_manifest|vgc|optics|\
+        prism|product_h|preas|cust|version)
+            return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+is_phys_ab_part() {
+    case "$1" in
+        boot|init_boot|dtbo|vbmeta|vbmeta_system|vbmeta_vendor|logo)
+            return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+FLASHED=0
+SKIPPED=0
+FAILED=0
+
+for IMG in "$SCAN_DIR"/*.img "$SCAN_DIR"/*.IMG; do
+    [ -f "$IMG" ] || continue
+    BASE="$(basename "$IMG")"
+    PART="$(printf '%s' "$BASE" | sed 's/\.[iI][mM][gG]$//' | tr 'A-Z' 'a-z')"
+
+    KIND=""
+    if is_logical_part "$PART"; then
+        KIND="logical"
+    elif is_phys_ab_part "$PART"; then
+        KIND="phys_ab"
+    elif [ "$PART" = "super" ]; then
+        KIND="super"
+    else
+        ui_print "- Skipping $BASE (unsupported or protected partition)"
+        SKIPPED=$((SKIPPED + 1))
+        continue
+    fi
+
+    # Detect Android sparse (0xED26FF3A LE = 3aff26ed) vs raw image
+    MAGIC="$(od -An -tx1 -N4 "$IMG" 2>/dev/null | tr -d ' \t\r\n')"
+    IS_SPARSE=0
+    IMG_SIZE=0
+    if [ "$MAGIC" = "3aff26ed" ]; then
+        IS_SPARSE=1
+        if ! command -v simg2img >/dev/null 2>&1; then
+            ui_print "! Skipping $BASE: sparse image requires simg2img (update YARP)"
+            FAILED=$((FAILED + 1))
+            continue
+        fi
+        # Sparse header: offset 12 = blk_sz (u32 LE), offset 16 = total_blks (u32 LE)
+        set -- $(od -An -tx1 -j12 -N8 "$IMG" 2>/dev/null)
+        if [ "$#" -ne 8 ]; then
+            ui_print "! ERROR: Could not parse sparse header of $BASE"
+            FAILED=$((FAILED + 1))
+            continue
+        fi
+        BLK_SZ=$((0x${4}${3}${2}${1}))
+        TOTAL_BLKS=$((0x${8}${7}${6}${5}))
+        IMG_SIZE=$((BLK_SZ * TOTAL_BLKS))
+    else
+        IMG_SIZE="$(stat -c %s "$IMG" 2>/dev/null || wc -c < "$IMG" | tr -dc '0-9')"
+    fi
+
+    if [ -z "$IMG_SIZE" ] || [ "$IMG_SIZE" -le 0 ]; then
+        ui_print "! ERROR: Invalid image size for $BASE"
+        FAILED=$((FAILED + 1))
+        continue
+    fi
+
+    FMT="raw"
+    [ "$IS_SPARSE" -eq 1 ] && FMT="sparse"
+    SIZE_MB=$(( (IMG_SIZE + 1048575) / 1048576 ))
+    ui_print "- Flashing $BASE -> $PART ($FMT, ${SIZE_MB} MiB)..."
+
+    if [ "$KIND" = "logical" ]; then
+        if [ "$HAS_COW" -eq 1 ]; then
+            ui_print "  ! ERROR: Active Virtual A/B snapshot (-cow) detected."
+            ui_print "    Boot to OS to complete OTA merge before flashing logical partitions."
+            FAILED=$((FAILED + 1))
+            continue
+        fi
+        if ! command -v lptools >/dev/null 2>&1; then
+            ui_print "  ! ERROR: lptools not found in recovery"
+            FAILED=$((FAILED + 1))
+            continue
+        fi
+
+        TARGET="${PART}${SLOT}"
+        umount -f "/dev/block/mapper/${TARGET}" >/dev/null 2>&1 || true
+        umount -f "/${PART}" >/dev/null 2>&1 || true
+        umount -f "/mnt/vendor/${PART}" >/dev/null 2>&1 || true
+        [ "$PART" = "system" ] && umount -f "/system_root" >/dev/null 2>&1 || true
+        lptools unmap "$TARGET" >/dev/null 2>&1 || true
+
+        if lpdump 2>/dev/null | grep -Eq "^[[:space:]]*Name:[[:space:]]+${TARGET}[[:space:]]*$"; then
+            if ! lptools resize "$TARGET" "$IMG_SIZE" >/dev/null 2>&1; then
+                lptools unlimited-group >/dev/null 2>&1 || true
+                if ! lptools resize "$TARGET" "$IMG_SIZE" >/dev/null 2>&1; then
+                    ui_print "  ! ERROR: Not enough free space in super to resize $TARGET"
+                    FAILED=$((FAILED + 1))
+                    continue
+                fi
+            fi
+        else
+            if ! lptools create "$TARGET" "$IMG_SIZE" >/dev/null 2>&1; then
+                lptools unlimited-group >/dev/null 2>&1 || true
+                if ! lptools create "$TARGET" "$IMG_SIZE" >/dev/null 2>&1; then
+                    ui_print "  ! ERROR: Failed to create $TARGET in super"
+                    FAILED=$((FAILED + 1))
+                    continue
+                fi
+            fi
+        fi
+
+        if ! lptools map "$TARGET" >/dev/null 2>&1 || [ ! -e "/dev/block/mapper/${TARGET}" ]; then
+            ui_print "  ! ERROR: Failed to map /dev/block/mapper/${TARGET}"
+            FAILED=$((FAILED + 1))
+            continue
+        fi
+
+        DEV="/dev/block/mapper/${TARGET}"
+    elif [ "$KIND" = "phys_ab" ]; then
+        DEV="/dev/block/by-name/${PART}${SLOT}"
+        [ -e "$DEV" ] || { ui_print "  ! ERROR: Missing $DEV"; FAILED=$((FAILED + 1)); continue; }
+    else
+        # super (non-A/B physical partition)
+        DEV="/dev/block/by-name/super"
+        [ -e "$DEV" ] || { ui_print "  ! ERROR: Missing $DEV"; FAILED=$((FAILED + 1)); continue; }
+        for m in /dev/block/mapper/*; do
+            [ -e "$m" ] || continue
+            umount -f "$m" >/dev/null 2>&1 || true
+            mname="$(basename "$m")"
+            case "$mname" in
+                control|by-uuid) ;;
+                *) lptools unmap "$mname" >/dev/null 2>&1 || true ;;
+            esac
+        done
+    fi
+
+    # Verify target block device size before writing physical partitions
+    if [ "$KIND" != "logical" ] && command -v blockdev >/dev/null 2>&1; then
+        DEV_SZ="$(blockdev --getsize64 "$DEV" 2>/dev/null)"
+        if [ -n "$DEV_SZ" ] && [ "$IMG_SIZE" -gt "$DEV_SZ" ]; then
+            ui_print "  ! ERROR: $BASE ($IMG_SIZE B) exceeds $DEV ($DEV_SZ B)"
+            FAILED=$((FAILED + 1))
+            continue
+        fi
+    fi
+
+    if [ "$IS_SPARSE" -eq 1 ]; then
+        if ! simg2img "$IMG" "$DEV" >/dev/null 2>&1; then
+            ui_print "  ! ERROR: simg2img failed writing $BASE to $DEV"
+            FAILED=$((FAILED + 1))
+            continue
+        fi
+    else
+        if ! dd if="$IMG" of="$DEV" bs=4194304 >/dev/null 2>&1; then
+            ui_print "  ! ERROR: dd failed writing $BASE to $DEV"
+            FAILED=$((FAILED + 1))
+            continue
+        fi
+    fi
+
+    sync
+    ui_print "  OK: $BASE flashed to $(basename "$DEV")"
+    FLASHED=$((FLASHED + 1))
+done
+
+ui_print "========================================="
+ui_print "  Summary: $FLASHED flashed, $SKIPPED skipped, $FAILED failed"
+ui_print "========================================="
+
+[ "$FAILED" -eq 0 ] || exit 1
+exit 0

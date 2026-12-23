@@ -94,6 +94,7 @@ jobs:
           chmod 0755 \
             src/device/xiaomi/klee/recovery/root/system/bin/load-touch.sh \
             src/device/xiaomi/klee/recovery/root/system/bin/prepare-crypto.sh \
+            src/device/xiaomi/klee/recovery/root/system/bin/setup-yarp-dir.sh \
             src/device/xiaomi/klee/recovery/root/system/bin/mtk_plpath_utils \
             src/device/xiaomi/klee/recovery/root/system/bin/tee-supplicant \
             src/device/xiaomi/klee/recovery/root/system/bin/android.hardware.weaver-service.nxp \
@@ -102,8 +103,10 @@ jobs:
             src/device/xiaomi/klee/tools/repack-vendor-boot.sh \
             src/device/xiaomi/klee/tools/build-universal-installer.sh \
             src/device/xiaomi/klee/tools/build-pc-patcher.sh \
+            src/device/xiaomi/klee/tools/build-autoflash-zip.sh \
             src/device/xiaomi/klee/tools/pc-patcher/patch-vendor-boot.sh \
             src/device/xiaomi/klee/tools/installer/update-binary \
+            src/device/xiaomi/klee/tools/autoflash/update-binary \
             src/device/xiaomi/klee/tools/inject-into-stock-vendor-boot.py
 
       - name: Install host build dependencies
@@ -128,10 +131,14 @@ jobs:
           bash -n src/device/xiaomi/klee/tools/repack-vendor-boot.sh
           bash -n src/device/xiaomi/klee/tools/build-universal-installer.sh
           bash -n src/device/xiaomi/klee/tools/build-pc-patcher.sh
+          bash -n src/device/xiaomi/klee/tools/build-autoflash-zip.sh
           bash -n src/device/xiaomi/klee/tools/pc-patcher/patch-vendor-boot.sh
           sh -n src/device/xiaomi/klee/recovery/root/system/bin/load-touch.sh
           sh -n src/device/xiaomi/klee/recovery/root/system/bin/prepare-crypto.sh
+          sh -n src/device/xiaomi/klee/recovery/root/system/bin/setup-yarp-dir.sh
           sh -n src/device/xiaomi/klee/tools/installer/update-binary
+          sh -n src/device/xiaomi/klee/tools/autoflash/update-binary
+          bash src/device/xiaomi/klee/tools/build-autoflash-zip.sh
           python3 -m py_compile src/device/xiaomi/klee/tools/inject-into-stock-vendor-boot.py
           pf="$(mktemp -d)"
           trap 'rm -rf "$pf"' EXIT

@@ -101,6 +101,10 @@ on property:crypto.ready=1 && property:klee.weaver.mode=nxp
 on property:crypto.ready=1 && property:klee.weaver.mode=miweaver
     start miweaver_hal_service
 
+# Populate /sdcard/YARP Recovery/ with prebuilt AutoFlash-Partition.zip after decrypt
+on property:twrp.decrypt.done=true
+    start setup-yarp-dir
+
 # Map preloader_raw_a / preloader_raw_b for A/B OTA flashing (non-blocking)
 service create_pl_dev /system/bin/mtk_plpath_utils
     class core
@@ -205,4 +209,13 @@ service miweaver_hal_service /vendor/bin/hw/android.hardware.weaver
     user root
     group root system
     setenv LD_LIBRARY_PATH /system/lib64:/system/lib64/klee
+    seclabel u:r:recovery:s0
+
+# Populate /sdcard/YARP Recovery/ after /data decryption
+service setup-yarp-dir /system/bin/setup-yarp-dir.sh
+    class core
+    oneshot
+    disabled
+    user root
+    group root
     seclabel u:r:recovery:s0
