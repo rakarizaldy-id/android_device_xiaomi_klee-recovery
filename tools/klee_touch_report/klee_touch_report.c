@@ -9,9 +9,13 @@
  * isolated from ROM /vendor and /odm mounts across Android versions.
  */
 
+#define _POSIX_C_SOURCE 200809L
+
 #include <dlfcn.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <string.h>
+#include <time.h>
 
 typedef int (*thp_main_fn)(int argc, char **argv);
 
@@ -20,9 +24,40 @@ static const char *const kLibPaths[] = {
     "/odm/lib64/libtouchreport.so",
 };
 
+static int is_odm_mounted(void) {
+    FILE *fp = fopen("/proc/mounts", "r");
+    if (fp == NULL) {
+        return 0;
+    }
+    char line[512];
+    int mounted = 0;
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        if (strstr(line, " /odm ") != NULL) {
+            mounted = 1;
+            break;
+        }
+    }
+    fclose(fp);
+    return mounted;
+}
+
+/*
+ * TWRP temporarily mounts the ROM /odm block device during fstab parsing.
+ * Wait until /odm is unmounted so libtouchreport.so always opens /odm/lib64
+ * and /odm/firmware from rootfs rather than holding /dev/block/dm-* busy.
+ */
+static void wait_for_odm_unmounted(void) {
+    const struct timespec delay = {0, 100000000L}; /* 100 ms */
+    for (int i = 0; i < 150 && is_odm_mounted(); i++) {
+        nanosleep(&delay, NULL);
+    }
+}
+
 int main(int argc, char **argv) {
     void *handle = NULL;
     const char *loaded_path = NULL;
+
+    wait_for_odm_unmounted();
 
     for (size_t i = 0; i < sizeof(kLibPaths) / sizeof(kLibPaths[0]); i++) {
         handle = dlopen(kLibPaths[i], RTLD_NOW);
