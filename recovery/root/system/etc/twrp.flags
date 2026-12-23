@@ -8,3 +8,16 @@
 /vbmeta_vendor  emmc    /dev/block/by-name/vbmeta_vendor    flags=display="VBMeta Vendor";backup=1;flashimg=1;slotselect
 /metadata       f2fs    /dev/block/by-name/metadata         flags=display="Metadata"
 /logo           emmc    /dev/block/by-name/logo             flags=display="Logo";backup=1;flashimg=1;slotselect
+/super          emmc    /dev/block/by-name/super            flags=display="Super";flashimg=1
+
+# Logical partitions inside super (direct image flash; hidden if absent on active ROM)
+/system_image       emmc    /dev/block/mapper/system            flags=display="System Image";flashimg=1;logical;slotselect
+/system_ext_image   emmc    /dev/block/mapper/system_ext        flags=display="System Ext Image";flashimg=1;logical;slotselect
+/product_image      emmc    /dev/block/mapper/product           flags=display="Product Image";flashimg=1;logical;slotselect
+/vendor_image       emmc    /dev/block/mapper/vendor            flags=display="Vendor Image";flashimg=1;logical;slotselect
+/odm_image          emmc    /dev/block/mapper/odm               flags=display="ODM Image";flashimg=1;logical;slotselect
+/vendor_dlkm_image  emmc    /dev/block/mapper/vendor_dlkm       flags=display="Vendor DLKM Image";flashimg=1;logical;slotselect
+/odm_dlkm_image     emmc    /dev/block/mapper/odm_dlkm          flags=display="ODM DLKM Image";flashimg=1;logical;slotselect
+/system_dlkm_image  emmc    /dev/block/mapper/system_dlkm       flags=display="System DLKM Image";flashimg=1;logical;slotselect
+/mi_product_image   emmc    /dev/block/mapper/mi_product        flags=display="Mi Product Image";flashimg=1;logical;slotselect
+/mi_ext_image       emmc    /dev/block/mapper/mi_ext            flags=display="Mi Ext Image";flashimg=1;logical;slotselect
