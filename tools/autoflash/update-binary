@@ -170,20 +170,14 @@ for IMG in "$SCAN_DIR"/*.img "$SCAN_DIR"/*.IMG; do
         [ "$PART" = "system" ] && umount -f "/system_root" >/dev/null 2>&1 || true
         lptools unmap "$TARGET" >/dev/null 2>&1 || true
 
-        if lpdump 2>/dev/null | grep -Eq "^[[:space:]]*Name:[[:space:]]+${TARGET}[[:space:]]*$"; then
+        # Try resize directly (avoids lpdump binder timeout in recovery).
+        # If resize fails due to group cap, unlock group size and retry;
+        # if the partition does not exist yet in super, create it.
+        if ! lptools resize "$TARGET" "$IMG_SIZE" >/dev/null 2>&1; then
+            lptools unlimited-group >/dev/null 2>&1 || true
             if ! lptools resize "$TARGET" "$IMG_SIZE" >/dev/null 2>&1; then
-                lptools unlimited-group >/dev/null 2>&1 || true
-                if ! lptools resize "$TARGET" "$IMG_SIZE" >/dev/null 2>&1; then
-                    ui_print "  ! ERROR: Not enough free space in super to resize $TARGET"
-                    FAILED=$((FAILED + 1))
-                    continue
-                fi
-            fi
-        else
-            if ! lptools create "$TARGET" "$IMG_SIZE" >/dev/null 2>&1; then
-                lptools unlimited-group >/dev/null 2>&1 || true
                 if ! lptools create "$TARGET" "$IMG_SIZE" >/dev/null 2>&1; then
-                    ui_print "  ! ERROR: Failed to create $TARGET in super"
+                    ui_print "  ! ERROR: Failed to resize/create $TARGET in super ($IMG_SIZE bytes)"
                     FAILED=$((FAILED + 1))
                     continue
                 fi
