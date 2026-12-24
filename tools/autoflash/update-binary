@@ -134,20 +134,22 @@ for IMG in "$SCAN_DIR"/*.img "$SCAN_DIR"/*.IMG; do
         fi
         BLK_SZ=$((0x${4}${3}${2}${1}))
         TOTAL_BLKS=$((0x${8}${7}${6}${5}))
-        IMG_SIZE=$((BLK_SZ * TOTAL_BLKS))
+        IMG_SIZE="$(awk -v b="$BLK_SZ" -v n="$TOTAL_BLKS" 'BEGIN { printf "%.0f", b * n }')"
     else
         IMG_SIZE="$(stat -c %s "$IMG" 2>/dev/null || wc -c < "$IMG" | tr -dc '0-9')"
     fi
 
-    if [ -z "$IMG_SIZE" ] || [ "$IMG_SIZE" -le 0 ]; then
-        ui_print "! ERROR: Invalid image size for $BASE"
-        FAILED=$((FAILED + 1))
-        continue
-    fi
+    case "$IMG_SIZE" in
+        ''|0|*[!0-9]*)
+            ui_print "! ERROR: Invalid image size for $BASE ($IMG_SIZE)"
+            FAILED=$((FAILED + 1))
+            continue
+            ;;
+    esac
 
     FMT="raw"
     [ "$IS_SPARSE" -eq 1 ] && FMT="sparse"
-    SIZE_MB=$(( (IMG_SIZE + 1048575) / 1048576 ))
+    SIZE_MB="$(awk -v s="$IMG_SIZE" 'BEGIN { printf "%.0f", (s + 1048575) / 1048576 }')"
     ui_print "- Flashing $BASE -> $PART ($FMT, ${SIZE_MB} MiB)..."
 
     if [ "$KIND" = "logical" ]; then
@@ -177,6 +179,7 @@ for IMG in "$SCAN_DIR"/*.img "$SCAN_DIR"/*.IMG; do
             lptools unlimited-group >/dev/null 2>&1 || true
             if ! lptools resize "$TARGET" "$IMG_SIZE" >/dev/null 2>&1; then
                 if ! lptools create "$TARGET" "$IMG_SIZE" >/dev/null 2>&1; then
+                    lptools map "$TARGET" >/dev/null 2>&1 || true
                     ui_print "  ! ERROR: Failed to resize/create $TARGET in super ($IMG_SIZE bytes)"
                     FAILED=$((FAILED + 1))
                     continue
@@ -212,7 +215,7 @@ for IMG in "$SCAN_DIR"/*.img "$SCAN_DIR"/*.IMG; do
     # Verify target block device size before writing physical partitions
     if [ "$KIND" != "logical" ] && command -v blockdev >/dev/null 2>&1; then
         DEV_SZ="$(blockdev --getsize64 "$DEV" 2>/dev/null)"
-        if [ -n "$DEV_SZ" ] && [ "$IMG_SIZE" -gt "$DEV_SZ" ]; then
+        if [ -n "$DEV_SZ" ] && awk -v a="$IMG_SIZE" -v b="$DEV_SZ" 'BEGIN { exit !(a + 0 > b + 0) }'; then
             ui_print "  ! ERROR: $BASE ($IMG_SIZE B) exceeds $DEV ($DEV_SZ B)"
             FAILED=$((FAILED + 1))
             continue
