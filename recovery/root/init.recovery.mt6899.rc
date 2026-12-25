@@ -70,10 +70,9 @@ on fs
     start prepare-crypto
 
 on post-fs
-    # Start Xiaomi THP touch daemon directly before recovery GUI launches
+    # Ensure /dev/xiaomi-touch permissions if already created before load-touch finishes
     chmod 0666 /dev/xiaomi-touch
     write /sys/class/touch/touch_dev/enable_touch_raw 0
-    start klee-touch-report
 
 on boot
     # Kernel cmdline defaults to 'conservative' (400-500 MHz); switch to schedutil
@@ -82,11 +81,12 @@ on boot
     write /sys/devices/system/cpu/cpufreq/policy4/scaling_governor schedutil
     write /sys/devices/system/cpu/cpufreq/policy7/scaling_governor schedutil
 
-# Restart THP reporter after load-touch ensures /dev/xiaomi-touch is ready
+# Start THP reporter once load-touch ensures /dev/xiaomi-touch is ready
+# (avoids Android init's 5s restart throttle from killing an early start)
 on property:klee.touch.ready=1
     chmod 0666 /dev/xiaomi-touch
     write /sys/class/touch/touch_dev/enable_touch_raw 0
-    restart klee-touch-report
+    start klee-touch-report
 
 # Wait until prepare-crypto.sh syncs the installed ROM's security patch, release props,
 # and Weaver backend (NXP eSE for Global vs MiWeaver for CN/HOS4) before launching HALs.
@@ -155,6 +155,7 @@ service load-touch /system/bin/load-touch.sh
 # Xiaomi THP touch daemon (translates /dev/xiaomi-touch raw frames into evdev touch events)
 service klee-touch-report /system/bin/klee_touch_report
     class hal
+    disabled
     user root
     group root input
     ioprio rt 4
