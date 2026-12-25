@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+
+cc_binary {
+    name: "klee_simg2img",
+    stem: "simg2img",
+    recovery: true,
+    srcs: ["simg2img.c"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O2",
+    ],
+}

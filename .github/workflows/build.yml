@@ -144,6 +144,30 @@ jobs:
           trap 'rm -rf "$pf"' EXIT
           gcc -O2 -Wall -Wextra -Werror -c src/device/xiaomi/klee/tools/klee_touch_report/klee_touch_report.c -o "$pf/klee_touch_report_host.o"
           aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -c src/device/xiaomi/klee/tools/klee_touch_report/klee_touch_report.c -o "$pf/klee_touch_report_arm64.o"
+          gcc -O2 -Wall -Wextra -Werror src/device/xiaomi/klee/tools/simg2img/simg2img.c -o "$pf/simg2img_host"
+          aarch64-linux-gnu-gcc -O2 -Wall -Wextra -Werror -c src/device/xiaomi/klee/tools/simg2img/simg2img.c -o "$pf/simg2img_arm64.o"
+          python3 - "$pf" <<'PY_SIMG'
+          import os, struct, subprocess, sys
+          pf = sys.argv[1]
+          blk = 4096
+          raw_b = bytes([0xAB] * blk)
+          fill_b = bytes([0x12, 0x34, 0x56, 0x78] * (blk // 4))
+          zero_b = bytes(blk)
+          expected = raw_b + zero_b + fill_b
+          simg = bytearray()
+          simg += struct.pack("<IHHHHIIII", 0xed26ff3a, 1, 0, 28, 12, blk, 3, 4, 0)
+          simg += struct.pack("<HHII", 0xCAC1, 0, 1, 12 + blk) + raw_b
+          simg += struct.pack("<HHII", 0xCAC3, 0, 1, 12)
+          simg += struct.pack("<HHII", 0xCAC2, 0, 1, 16) + bytes([0x12, 0x34, 0x56, 0x78])
+          simg += struct.pack("<HHII", 0xCAC4, 0, 0, 16) + struct.pack("<I", 0)
+          sp = os.path.join(pf, "t.simg")
+          o1, o2 = os.path.join(pf, "o1.raw"), os.path.join(pf, "o2.raw")
+          open(sp, "wb").write(simg)
+          subprocess.run([os.path.join(pf, "simg2img_host"), sp, o1], check=True)
+          subprocess.run([os.path.join(pf, "simg2img_host"), "-", o2], input=bytes(simg), check=True)
+          assert open(o1, "rb").read() == expected and open(o2, "rb").read() == expected
+          print("simg2img file + stdin streaming self-test: PASSED!")
+          PY_SIMG
           git clone --depth=1 https://github.com/lz4/lz4.git "$pf/lz4" >/dev/null 2>&1
           LZ4="$pf/lz4/lib"
           SRC="src/device/xiaomi/klee/tools/yarp_vb_repack/yarp_vb_repack.c"
