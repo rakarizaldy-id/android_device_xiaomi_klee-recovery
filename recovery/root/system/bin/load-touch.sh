@@ -108,30 +108,105 @@ elif load_from_dir /system/lib/modules; then
     log_msg "Loaded bundled touchscreen driver from /system/lib/modules"
 else
     # Universal fallback: kernel vermagic differs (custom kernel / HyperOS 4 / Android 17 / ROM port).
-    # Wait for recovery to map super logical partitions and load matching .ko from active vendor_dlkm.
+    # Wait for recovery to map super logical partitions and load matching .ko from vendor_dlkm.
+    # Mapper suffix may differ from ro.boot.slot_suffix when super only populated the other slot.
     log_msg "Bundled touch modules rejected by kernel ($(uname -r)); waiting for vendor_dlkm..."
     SLOT=$(getprop ro.boot.slot_suffix)
     case "$SLOT" in
         _a|_b|"") ;;
         a|b) SLOT="_$SLOT" ;;
     esac
+    case "$SLOT" in
+        _a) OTHER="_b" ;;
+        _b) OTHER="_a" ;;
+        *) OTHER="" ;;
+    esac
+
+    mapper_ready() {
+        [ -e "$1" ] || return 1
+        sz=""
+        if command -v blockdev >/dev/null 2>&1; then
+            sz=$(blockdev --getsize64 "$1" 2>/dev/null)
+        fi
+        case "$sz" in
+            ''|*[!0-9]*) return 0 ;;
+            0) return 1 ;;
+            *) return 0 ;;
+        esac
+    }
+
+    set_touch_mapper_paths() {
+        DLKM_DEV="/dev/block/mapper/vendor_dlkm${1}"
+        ODM_DEV="/dev/block/mapper/odm${1}"
+        RESOLVED_SUFFIX="$1"
+    }
+
+    dlkm_ready() {
+        mapper_ready "/dev/block/mapper/vendor_dlkm${1}"
+    }
+
+    RESOLVED_SUFFIX=""
     DLKM_DEV="/dev/block/mapper/vendor_dlkm${SLOT}"
     ODM_DEV="/dev/block/mapper/odm${SLOT}"
 
     i=0
-    while [ ! -e "$DLKM_DEV" ]; do
-        if [ -e "/dev/block/mapper/vendor_dlkm" ]; then
-            DLKM_DEV="/dev/block/mapper/vendor_dlkm"
-            ODM_DEV="/dev/block/mapper/odm"
+    fallback_seen=0
+    while :; do
+        if dlkm_ready "$SLOT"; then
+            set_touch_mapper_paths "$SLOT"
+            break
+        fi
+        if [ -e "/dev/block/mapper/vendor_dlkm${SLOT}" ] && ! dlkm_ready "$SLOT"; then
+            log_msg "vendor_dlkm${SLOT} is zero-length; checking other logical names"
+            break
+        fi
+        if dlkm_ready "$OTHER" || dlkm_ready ""; then
+            fallback_seen=1
+        fi
+        if [ -z "$SLOT" ] && { dlkm_ready "_a" || dlkm_ready "_b"; }; then
+            fallback_seen=1
+        fi
+        if [ "$fallback_seen" -eq 1 ] && [ $i -ge 8 ]; then
+            log_msg "Active slot vendor_dlkm${SLOT} unavailable; falling back to other populated logical names"
             break
         fi
         if [ $i -ge 80 ]; then
-            log_msg "Timed out waiting for $DLKM_DEV"
+            log_msg "Timed out waiting for vendor_dlkm${SLOT} (boot slot=$SLOT)"
             break
         fi
         sleep 0.25
         i=$((i + 1))
     done
+
+    if ! dlkm_ready "$SLOT"; then
+        for suf in "$OTHER" ""; do
+            [ "$suf" = "$SLOT" ] && continue
+            if [ -z "$SLOT" ] && [ -z "$suf" ]; then
+                continue
+            fi
+            if dlkm_ready "$suf"; then
+                set_touch_mapper_paths "$suf"
+                log_msg "Resolved vendor_dlkm mapper suffix=${suf:-none} (boot slot=${SLOT:-none}): $DLKM_DEV odm=$ODM_DEV"
+                break
+            fi
+        done
+        # Non-A/B boot with empty slot: also probe _a/_b if unsuffixed is absent.
+        if ! mapper_ready "$DLKM_DEV" && [ -z "$SLOT" ]; then
+            for suf in _a _b; do
+                if dlkm_ready "$suf"; then
+                    set_touch_mapper_paths "$suf"
+                    log_msg "Resolved vendor_dlkm mapper suffix=$suf (boot slot=none): $DLKM_DEV odm=$ODM_DEV"
+                    break
+                fi
+            done
+        fi
+    else
+        log_msg "Using vendor_dlkm mapper $DLKM_DEV (boot slot=${SLOT:-none})"
+    fi
+
+    if ! mapper_ready "$DLKM_DEV"; then
+        log_msg "No populated vendor_dlkm mapper found (boot slot=${SLOT:-none}; tried ${SLOT:-unsuffixed}, ${OTHER:-none}, unsuffixed)"
+    fi
 
     TMP_MNT=/tmp/load-touch-mnt
     mkdir -p "$TMP_MNT/vendor_dlkm" "$TMP_MNT/odm"
