@@ -368,7 +368,7 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: ccache-${{ env.LUNCH_TARGET }}-${{ github.run_id }}-${{ github.run_attempt }}-2
 
-      - name: Repack dual-fragment vendor_boot v4, universal ZIP & PC patcher
+      - name: Repack dual-fragment vendor_boot v4, universal ZIP, PC patcher & MT patcher
         id: pack
         run: |
           mkdir -p dist
@@ -376,6 +376,7 @@ jobs:
           img_name="YARP-twrp16-klee-${tag}-HOS3-vendor_boot.img"
           zip_name="YARP-twrp16-klee-${tag}-universal-installer.zip"
           pc_name="YARP-twrp16-klee-${tag}-pc-patcher.zip"
+          mt_name="YARP-twrp16-klee-${tag}-mt-patcher.zip"
           bash src/device/xiaomi/klee/tools/repack-vendor-boot.sh \
             "$PWD/src/out/target/product/klee" \
             "$PWD/dist/${img_name}"
@@ -388,11 +389,16 @@ jobs:
             "$PWD/dist/yarp-klee-recovery-fragment.cpio.lz4" \
             "$PWD/dist/${pc_name}" \
             "$PWD/dist/${img_name}"
-          (cd dist && sha256sum "${img_name}" "${zip_name}" "${pc_name}" yarp-klee-recovery-fragment.cpio.lz4 > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          bash src/device/xiaomi/klee/tools/build-mt-patcher.sh \
+            "$PWD/dist/yarp-klee-recovery-fragment.cpio.lz4" \
+            "$PWD/dist/${mt_name}" \
+            "$PWD/dist/${img_name}"
+          (cd dist && sha256sum "${img_name}" "${zip_name}" "${pc_name}" "${mt_name}" yarp-klee-recovery-fragment.cpio.lz4 > SHA256SUMS.txt && cat SHA256SUMS.txt)
           cp manifest-pinned.xml dist/
           echo "name=${img_name}" >> "$GITHUB_OUTPUT"
           echo "zip=${zip_name}" >> "$GITHUB_OUTPUT"
           echo "pc=${pc_name}" >> "$GITHUB_OUTPUT"
+          echo "mt=${mt_name}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
       - name: Upload build logs
@@ -425,4 +431,5 @@ jobs:
             "dist/${{ steps.pack.outputs.name }}" \
             "dist/${{ steps.pack.outputs.zip }}" \
             "dist/${{ steps.pack.outputs.pc }}" \
+            "dist/${{ steps.pack.outputs.mt }}" \
             "dist/SHA256SUMS.txt"
