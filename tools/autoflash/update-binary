@@ -86,7 +86,7 @@ is_logical_part() {
 
 is_phys_ab_part() {
     case "$1" in
-        boot|init_boot|dtbo|vbmeta|vbmeta_system|vbmeta_vendor|logo)
+        boot|init_boot|vendor_boot|dtbo|vbmeta|vbmeta_system|vbmeta_vendor|logo)
             return 0 ;;
         *) return 1 ;;
     esac
@@ -222,6 +222,30 @@ for IMG in "$SCAN_DIR"/*.img "$SCAN_DIR"/*.IMG; do
         fi
     fi
 
+    # Save the running YARP recovery fragment before a vendor_boot write can
+    # overwrite the currently booted slot.
+    VB_FRAG=""
+    VB_REPACK=""
+    if [ "$PART" = "vendor_boot" ]; then
+        for cand in /system/bin/yarp_vb_repack /sbin/yarp_vb_repack; do
+            [ -x "$cand" ] && { VB_REPACK="$cand"; break; }
+        done
+        if [ -n "$VB_REPACK" ]; then
+            VB_WORK="/tmp/yarp-autoflash-vb"
+            rm -rf "$VB_WORK"
+            mkdir -p "$VB_WORK"
+            BOOT_SLOT="$(getprop ro.boot.slot_suffix 2>/dev/null)"
+            [ -n "$BOOT_SLOT" ] || BOOT_SLOT="$SLOT"
+            CUR_DEV="/dev/block/by-name/vendor_boot${BOOT_SLOT}"
+            if [ -e "$CUR_DEV" ] && dd if="$CUR_DEV" of="$VB_WORK/current.img" bs=1048576 2>/dev/null && \
+               "$VB_REPACK" --extract-recovery "$VB_WORK/current.img" "$VB_WORK/recovery.cpio.lz4" >/dev/null 2>&1; then
+                VB_FRAG="$VB_WORK/recovery.cpio.lz4"
+            else
+                ui_print "  ! WARNING: could not save the running YARP recovery fragment before flashing vendor_boot"
+            fi
+        fi
+    fi
+
     if [ "$IS_SPARSE" -eq 1 ]; then
         if ! simg2img "$IMG" "$DEV" >/dev/null 2>&1; then
             ui_print "  ! ERROR: simg2img failed writing $BASE to $DEV"
@@ -238,6 +262,32 @@ for IMG in "$SCAN_DIR"/*.img "$SCAN_DIR"/*.IMG; do
 
     sync
     ui_print "  OK: $BASE flashed to $(basename "$DEV")"
+
+    # A stock vendor_boot image would remove YARP from the active slot.
+    # Repack that slot in place, keeping the image's own platform ramdisk and DTB.
+    if [ "$PART" = "vendor_boot" ]; then
+        if [ -n "$VB_REPACK" ] && [ -n "$VB_FRAG" ]; then
+            if dd if="$DEV" of="$VB_WORK/target.img" bs=1048576 2>/dev/null && \
+               "$VB_REPACK" "$VB_WORK/target.img" "$VB_FRAG" "$VB_WORK/target-yarp.img" >/dev/null 2>&1 && \
+               dd if="$VB_WORK/target-yarp.img" of="$DEV" bs=1048576 2>/dev/null; then
+                sync
+                ui_print "  YARP auto-patched to slot $SLOT"
+            else
+                ui_print "  ! WARNING: vendor_boot flashed, but YARP repack failed."
+                ui_print "    Flash the universal installer before rebooting to recovery."
+                FAILED=$((FAILED + 1))
+            fi
+            rm -rf "$VB_WORK"
+        elif [ -z "$VB_REPACK" ]; then
+            ui_print "  ! WARNING: yarp_vb_repack not found; vendor_boot was written as-is."
+        else
+            ui_print "  ! WARNING: vendor_boot flashed, but YARP repack could not run."
+            ui_print "    Flash the universal installer before rebooting to recovery."
+            FAILED=$((FAILED + 1))
+            rm -rf "$VB_WORK"
+        fi
+    fi
+
     FLASHED=$((FLASHED + 1))
 done
 

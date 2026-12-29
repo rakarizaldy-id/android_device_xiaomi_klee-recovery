@@ -1,11 +1,10 @@
-#!/sbin/sh
+#!/system/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # Universal flashable YARP Recovery installer for POCO X8 Pro / Redmi Turbo 5 (klee).
-# Preserves the installed ROM's exact DTB, kernel modules, bootconfig, and fstab
-# (HyperOS 3/4, AOSP, Android 17, ColorOS, OriginOS, OneUI, Flyme, or custom kernel)
-# while stripping MIUI recovery bloat + AVB flags and injecting YARP RECOVERY.
+# Preserves each slot's own vendor_boot platform ramdisk and DTB while injecting
+# YARP. Works from YARP and from AOSP/Lineage/PixelOS recovery.
 
-export PATH="/sbin:/system/bin:/vendor/bin:$PATH"
+export PATH="/system/bin:/sbin:/vendor/bin:$PATH"
 OUTFD="$2"
 ZIPFILE="$3"
 
@@ -23,6 +22,85 @@ abort() {
     exit 1
 }
 
+normalize_slot() {
+    case "$1" in
+        _a|_b) printf '%s\n' "$1" ;;
+        a|b) printf '_%s\n' "$1" ;;
+        *) printf '%s\n' "" ;;
+    esac
+}
+
+other_slot() {
+    case "$1" in
+        _a) printf '%s\n' "_b" ;;
+        _b) printf '%s\n' "_a" ;;
+        *) printf '%s\n' "" ;;
+    esac
+}
+
+boot_slot() {
+    slot="$(normalize_slot "$(getprop ro.boot.slot_suffix 2>/dev/null)")"
+    if [ -z "$slot" ]; then
+        for tok in $(cat /proc/cmdline 2>/dev/null); do
+            case "$tok" in
+                androidboot.slot_suffix=*)
+                    slot="$(normalize_slot "${tok#androidboot.slot_suffix=}")"
+                    ;;
+                androidboot.slot=*)
+                    slot="$(normalize_slot "${tok#androidboot.slot=}")"
+                    ;;
+            esac
+        done
+    fi
+    if [ -z "$slot" ] && command -v bootctl >/dev/null 2>&1; then
+        case "$(bootctl get-current-slot 2>/dev/null)" in
+            0) slot="_a" ;;
+            1) slot="_b" ;;
+        esac
+    fi
+    printf '%s\n' "$slot"
+}
+
+next_slot() {
+    # boot_control reports the slot that will boot next. After an A/B OTA this
+    # can differ from ro.boot.slot_suffix, which stays on the currently booted slot.
+    if command -v bootctl >/dev/null 2>&1; then
+        idx="$(bootctl get-active-boot-slot 2>/dev/null)"
+        case "$idx" in
+            0|1) ;;
+            *) idx="$(bootctl get-current-slot 2>/dev/null)" ;;
+        esac
+        case "$idx" in
+            0) printf '%s\n' "_a"; return ;;
+            1) printf '%s\n' "_b"; return ;;
+        esac
+    fi
+    printf '%s\n' ""
+}
+
+real_dev() {
+    if command -v readlink >/dev/null 2>&1; then
+        readlink -f "$1" 2>/dev/null && return 0
+    fi
+    printf '%s\n' "$1"
+}
+
+find_named() {
+    name="$1"
+    for dir in \
+        /dev/block/by-name \
+        /dev/block/bootdevice/by-name \
+        /dev/block/platform/bootdevice/by-name \
+        /dev/block/platform/soc/112b0000.ufshci/by-name
+    do
+        if [ -e "$dir/$name" ]; then
+            printf '%s\n' "$dir/$name"
+            return 0
+        fi
+    done
+    return 1
+}
+
 WORK="/tmp/yarp-klee-installer"
 rm -rf "$WORK"
 mkdir -p "$WORK" || abort "Failed to create working directory $WORK"
@@ -35,16 +113,44 @@ ui_print "========================================="
 ARCH="$(uname -m 2>/dev/null)"
 [ "$ARCH" = "aarch64" ] || abort "Unsupported architecture: $ARCH (expected aarch64)"
 
-# Verify device has vendor_boot partition(s)
-if [ -e /dev/block/by-name/vendor_boot_a ] || [ -e /dev/block/by-name/vendor_boot_b ]; then
-    SLOTS="_a _b"
-elif [ -e /dev/block/by-name/vendor_boot ]; then
-    SLOTS="none"
-else
-    abort "Could not find /dev/block/by-name/vendor_boot* block device"
+BOOT_SLOT="$(boot_slot)"
+NEXT_SLOT="$(next_slot)"
+ui_print "- Booted slot: ${BOOT_SLOT:-unknown}"
+if [ -n "$NEXT_SLOT" ] && [ "$NEXT_SLOT" != "$BOOT_SLOT" ]; then
+    ui_print "- Next active slot (boot control): $NEXT_SLOT"
+    ui_print "  ro.boot.slot_suffix is the running slot; OTA may already have selected $NEXT_SLOT"
 fi
 
-# Extract installer payload
+DEV_A="$(find_named vendor_boot_a || true)"
+DEV_B="$(find_named vendor_boot_b || true)"
+DEV_CUR="$(find_named vendor_boot || true)"
+
+# If a suffixed node is missing, the unsuffixed vendor_boot node is only safe
+# for the currently booted slot. Never reuse it for the other slot.
+if [ -z "$DEV_A" ] && [ -n "$DEV_CUR" ] && [ "$BOOT_SLOT" = "_a" ]; then
+    DEV_A="$DEV_CUR"
+    ui_print "- vendor_boot_a missing; using current-slot node $DEV_CUR for slot _a"
+fi
+if [ -z "$DEV_B" ] && [ -n "$DEV_CUR" ] && [ "$BOOT_SLOT" = "_b" ]; then
+    DEV_B="$DEV_CUR"
+    ui_print "- vendor_boot_b missing; using current-slot node $DEV_CUR for slot _b"
+fi
+
+if [ -z "$DEV_A" ] && [ -z "$DEV_B" ] && [ -n "$DEV_CUR" ] && [ -z "$BOOT_SLOT" ]; then
+    abort "Found $DEV_CUR but could not determine the booted slot; refusing to guess"
+fi
+
+[ -n "$DEV_A" ] || abort "Could not resolve vendor_boot_a block device"
+[ -n "$DEV_B" ] || abort "Could not resolve vendor_boot_b block device"
+
+REAL_A="$(real_dev "$DEV_A")"
+REAL_B="$(real_dev "$DEV_B")"
+ui_print "- vendor_boot_a: $DEV_A -> $REAL_A"
+ui_print "- vendor_boot_b: $DEV_B -> $REAL_B"
+if [ "$REAL_A" = "$REAL_B" ]; then
+    abort "vendor_boot_a and vendor_boot_b resolve to the same device ($REAL_A); refusing to patch the wrong slot"
+fi
+
 ui_print "- Extracting YARP recovery fragment and repacker..."
 unzip -o "$ZIPFILE" "bin/yarp_vb_repack" "yarp-klee-recovery-fragment.cpio.lz4" -d "$WORK" >/dev/null 2>&1 \
     || abort "Failed to unzip installer payload"
@@ -55,51 +161,43 @@ FRAG="$WORK/yarp-klee-recovery-fragment.cpio.lz4"
 [ -s "$FRAG" ] || abort "Missing yarp-klee-recovery-fragment.cpio.lz4"
 chmod 0755 "$REPACK"
 
-ACTIVE_SLOT="$(getprop ro.boot.slot_suffix 2>/dev/null)"
-ui_print "- Active slot: ${ACTIVE_SLOT:-unknown}"
+patch_slot() {
+    slot="$1"
+    dev="$2"
+    label="vendor_boot${slot}"
 
-PATCHED=0
-for slot in $SLOTS; do
-    if [ "$slot" = "none" ]; then
-        DEV="/dev/block/by-name/vendor_boot"
-        LABEL="vendor_boot"
-    else
-        DEV="/dev/block/by-name/vendor_boot${slot}"
-        LABEL="vendor_boot${slot}"
-    fi
+    ui_print "- Slot $slot: reading $label from $dev"
+    IN_IMG="$WORK/in_${label}.img"
+    OUT_IMG="$WORK/out_${label}.img"
+    dd if="$dev" of="$IN_IMG" bs=1048576 2>/dev/null || abort "Failed to read $dev"
 
-    [ -e "$DEV" ] || continue
-    ui_print "- Reading $LABEL..."
-
-    IN_IMG="$WORK/in_${LABEL}.img"
-    OUT_IMG="$WORK/out_${LABEL}.img"
-    dd if="$DEV" of="$IN_IMG" bs=1048576 2>/dev/null || abort "Failed to read $DEV"
-
-    # Skip blank/unpopulated inactive slot cleanly
     MAGIC="$(dd if="$IN_IMG" bs=8 count=1 2>/dev/null)"
     if [ "$MAGIC" != "VNDRBOOT" ]; then
-        ui_print "  Skipping $LABEL (no VNDRBOOT header found)"
-        rm -f "$IN_IMG"
-        continue
+        NONZERO="$(dd if="$IN_IMG" bs=4096 count=1 2>/dev/null | tr -d '\000' | wc -c | tr -dc '0-9')"
+        if [ "$slot" != "$BOOT_SLOT" ] && [ "$slot" != "$NEXT_SLOT" ] && [ "${NONZERO:-1}" = "0" ]; then
+            ui_print "  Skipping blank inactive slot $slot (no VNDRBOOT header)"
+            rm -f "$IN_IMG"
+            return 2
+        fi
+        abort "$label has no VNDRBOOT header; refusing to skip an active or non-blank slot"
     fi
 
-    # Save one-time safety backup on internal storage if decrypted & mounted
     if [ -d /data/media/0 ] && [ -w /data/media/0 ]; then
         BK_DIR="/data/media/0/YARP_backup"
         mkdir -p "$BK_DIR" 2>/dev/null
-        if [ ! -f "$BK_DIR/pre_yarp_${LABEL}.img" ]; then
-            cp -f "$IN_IMG" "$BK_DIR/pre_yarp_${LABEL}.img" 2>/dev/null && \
-                ui_print "  Saved backup: /sdcard/YARP_backup/pre_yarp_${LABEL}.img"
+        if [ ! -f "$BK_DIR/pre_yarp_${label}.img" ]; then
+            cp -f "$IN_IMG" "$BK_DIR/pre_yarp_${label}.img" 2>/dev/null && \
+                ui_print "  Saved backup: /sdcard/YARP_backup/pre_yarp_${label}.img"
         fi
     fi
 
-    ui_print "- Repacking $LABEL (preserving ROM DTB, modules & fstab)..."
-    LOG="$WORK/repack_${LABEL}.log"
+    ui_print "- Slot $slot: repacking $label with this slot's own platform ramdisk and DTB"
+    LOG="$WORK/repack_${label}.log"
     if ! "$REPACK" "$IN_IMG" "$FRAG" "$OUT_IMG" >"$LOG" 2>&1; then
         while IFS= read -r ln; do
             ui_print "  $ln"
         done < "$LOG"
-        abort "Repack failed for $LABEL (original partition untouched)"
+        abort "Repack failed for $label (original partition untouched)"
     fi
     while IFS= read -r ln; do
         ui_print "  $ln"
@@ -108,21 +206,39 @@ for slot in $SLOTS; do
     IN_SZ="$(wc -c < "$IN_IMG" | tr -dc '0-9')"
     OUT_SZ="$(wc -c < "$OUT_IMG" | tr -dc '0-9')"
     [ -n "$OUT_SZ" ] && [ "$OUT_SZ" = "$IN_SZ" ] \
-        || abort "Size mismatch on $LABEL (in=$IN_SZ, out=$OUT_SZ)"
+        || abort "Size mismatch on $label (in=$IN_SZ, out=$OUT_SZ)"
 
-    ui_print "- Flashing repacked $LABEL..."
-    dd if="$OUT_IMG" of="$DEV" bs=1048576 2>/dev/null || abort "Failed to write $DEV"
+    ui_print "- Slot $slot: flashing repacked $label"
+    dd if="$OUT_IMG" of="$dev" bs=1048576 2>/dev/null || abort "Failed to write $dev"
     sync
 
-    rm -f "$IN_IMG" "$OUT_IMG" "$LOG"
-    PATCHED=$((PATCHED + 1))
-done
+    VERIFY="$WORK/verify_${label}.img"
+    dd if="$dev" of="$VERIFY" bs=1048576 2>/dev/null || abort "Failed to verify $dev"
+    if command -v cmp >/dev/null 2>&1; then
+        cmp -s "$OUT_IMG" "$VERIFY" || abort "Write verification failed for $label"
+    else
+        VMAGIC="$(dd if="$VERIFY" bs=8 count=1 2>/dev/null)"
+        [ "$VMAGIC" = "VNDRBOOT" ] || abort "Write verification failed for $label"
+    fi
 
-[ "$PATCHED" -gt 0 ] || abort "No valid vendor_boot v4 slot was patched"
+    rm -f "$IN_IMG" "$OUT_IMG" "$LOG" "$VERIFY"
+    ui_print "  Slot $slot: patched $label OK"
+    return 0
+}
+
+PATCHED=0
+if patch_slot "_a" "$DEV_A"; then
+    PATCHED=$((PATCHED + 1))
+fi
+if patch_slot "_b" "$DEV_B"; then
+    PATCHED=$((PATCHED + 1))
+fi
+[ "$PATCHED" -gt 0 ] || abort "No valid vendor_boot slot was patched"
 
 rm -rf "$WORK"
 ui_print "========================================="
 ui_print "  Done! Patched $PATCHED vendor_boot slot(s)."
+ui_print "  Each patched slot kept its own platform ramdisk and DTB."
 ui_print "  You can now reboot to system or recovery."
 ui_print "========================================="
 exit 0

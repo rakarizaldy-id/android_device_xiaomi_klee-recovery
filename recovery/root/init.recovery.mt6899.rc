@@ -63,7 +63,7 @@ on fs
     start load-touch
 
     # Start core hardware services early (non-blocking)
-    start create_pl_dev
+    start map-preloader
     start vendor.boot-default
     start vendor.tee-supplicant
     setprop vendor.teefs_state ready
@@ -105,13 +105,40 @@ on property:crypto.ready=1 && property:klee.weaver.mode=miweaver
 on property:twrp.decrypt.done=true
     start setup-yarp-dir
 
-# Map preloader_raw_a / preloader_raw_b for A/B OTA flashing (non-blocking)
-service create_pl_dev /system/bin/mtk_plpath_utils
+# MTK UFS boot-LUN aliases requested by mtk_plpath_utils in recovery.
+# Without these, preloader_raw_a/b never appear and update_engine_sideload
+# exits immediately with ErrorCode::kInstallDeviceOpenError.
+on property:vendor.mtk.boot0_linka=1
+    symlink /dev/block/sda /dev/block/mmcblk0boot0
+
+on property:vendor.mtk.boot0_linkb=1
+    symlink /dev/block/sdb /dev/block/mmcblk0boot0
+
+on property:vendor.mtk.boot0_linkc=1
+    symlink /dev/block/sdc /dev/block/mmcblk0boot0
+
+on property:vendor.mtk.boot1_linka=1
+    symlink /dev/block/sda /dev/block/mmcblk0boot1
+
+on property:vendor.mtk.boot1_linkb=1
+    symlink /dev/block/sdb /dev/block/mmcblk0boot1
+
+on property:vendor.mtk.boot1_linkc=1
+    symlink /dev/block/sdc /dev/block/mmcblk0boot1
+
+on property:persist.vendor.mtk.pl_lnk=1
+    symlink /dev/block/mapper/pl_a /dev/block/by-name/preloader_raw_a
+    symlink /dev/block/mapper/pl_b /dev/block/by-name/preloader_raw_b
+    symlink /dev/block/mapper/pl_a /dev/block/bootdevice/by-name/preloader_raw_a
+    symlink /dev/block/mapper/pl_b /dev/block/bootdevice/by-name/preloader_raw_b
+
+# Map preloader_raw_a / preloader_raw_b for A/B OTA flashing
+service map-preloader /system/bin/map-preloader.sh
     class core
     oneshot
     disabled
     user root
-    group root
+    group root system
     seclabel u:r:recovery:s0
 
 # Stock MTK AIDL BootControl recovery HAL

@@ -1261,9 +1261,82 @@ typedef struct {
     Buf payload;
 } OutFrag;
 
+static int extract_recovery_fragment(const char *in_vb_path, const char *out_path) {
+    Buf in_vb = {0};
+    if (read_entire_file(in_vb_path, &in_vb) != 0) return 1;
+    if (in_vb.len < VENDOR_BOOT_HDR_V4_SIZE || memcmp(in_vb.data, VENDOR_BOOT_MAGIC, 8) != 0) {
+        fprintf(stderr, "ERROR: %s is not a valid VNDRBOOT image\n", in_vb_path);
+        buf_free(&in_vb);
+        return 3;
+    }
+
+    uint32_t hdr_ver = rd_le32(in_vb.data + 8);
+    uint32_t page_size = rd_le32(in_vb.data + 12);
+    uint32_t vram_size = rd_le32(in_vb.data + 24);
+    uint32_t hdr_size = rd_le32(in_vb.data + 2096);
+    uint32_t dtb_size = rd_le32(in_vb.data + 2100);
+    uint32_t table_size = rd_le32(in_vb.data + 2112);
+    uint32_t entry_num = rd_le32(in_vb.data + 2116);
+    uint32_t entry_size = rd_le32(in_vb.data + 2120);
+    uint32_t bootcfg_size = rd_le32(in_vb.data + 2124);
+
+    if (hdr_ver != 4 || page_size == 0 || (page_size & (page_size - 1)) != 0 ||
+        entry_size < VRAM_ENTRY_V4_SIZE || entry_num == 0 || entry_num > MAX_FRAGMENTS) {
+        fprintf(stderr, "ERROR: unsupported vendor_boot header (v%u, page=%u, entries=%u, esz=%u)\n",
+                hdr_ver, page_size, entry_num, entry_size);
+        buf_free(&in_vb);
+        return 4;
+    }
+
+    size_t off = align_up(hdr_size, page_size);
+    size_t vram_off = off;
+    off += align_up(vram_size, page_size);
+    off += align_up(dtb_size, page_size);
+    size_t table_off = off;
+    off += align_up(table_size, page_size);
+    size_t bootcfg_off = off;
+
+    if (bootcfg_off + bootcfg_size > in_vb.len ||
+        table_off + (size_t)entry_num * entry_size > in_vb.len) {
+        fprintf(stderr, "ERROR: corrupted vendor_boot section offsets\n");
+        buf_free(&in_vb);
+        return 5;
+    }
+
+    for (uint32_t i = 0; i < entry_num; i++) {
+        const uint8_t *e = in_vb.data + table_off + (size_t)i * entry_size;
+        uint32_t r_sz = rd_le32(e + 0);
+        uint32_t r_off = rd_le32(e + 4);
+        uint32_t r_type = rd_le32(e + 8);
+        if ((size_t)r_off + (size_t)r_sz > vram_size) {
+            fprintf(stderr, "ERROR: fragment %u exceeds vendor_ramdisk_size\n", i);
+            buf_free(&in_vb);
+            return 5;
+        }
+        if (r_type != VRAM_TYPE_RECOVERY) continue;
+        if (write_entire_file(out_path, in_vb.data + vram_off + r_off, r_sz) != 0) {
+            buf_free(&in_vb);
+            return 1;
+        }
+        printf("Extracted RECOVERY fragment: %.2f MiB -> %s\n",
+               (double)r_sz / 1048576.0, out_path);
+        buf_free(&in_vb);
+        return 0;
+    }
+
+    fprintf(stderr, "ERROR: no RECOVERY ramdisk fragment in %s\n", in_vb_path);
+    buf_free(&in_vb);
+    return 6;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 4 && strcmp(argv[1], "--extract-recovery") == 0) {
+        return extract_recovery_fragment(argv[2], argv[3]);
+    }
     if (argc < 4 || argc > 5) {
         fprintf(stderr, "Usage: %s <input_vendor_boot.img> <yarp_recovery.cpio.lz4> <output_vendor_boot.img> [partition_size]\n",
+                argv[0]);
+        fprintf(stderr, "       %s --extract-recovery <input_vendor_boot.img> <output_recovery.cpio.lz4>\n",
                 argv[0]);
         return 2;
     }

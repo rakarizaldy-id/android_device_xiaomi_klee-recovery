@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+
+cc_binary {
+    name: "yarp_vb_repack",
+    recovery: true,
+    srcs: ["yarp_vb_repack.c"],
+    static_libs: ["liblz4"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-O2",
+    ],
+}
