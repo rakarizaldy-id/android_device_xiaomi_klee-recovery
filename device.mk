@@ -99,7 +99,8 @@ PRODUCT_PACKAGES += \
     snapuserd_ramdisk \
     update_engine \
     update_engine_sideload \
-    update_verifier
+    update_verifier \
+    yarp_vb_repack
 
 # Properties (display density, Virtual A/B, recovery USB IDs from stock vendor/build.prop)
 PRODUCT_PROPERTY_OVERRIDES += \

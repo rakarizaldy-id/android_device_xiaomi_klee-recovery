@@ -36,8 +36,10 @@ Device tree for building **YARP Recovery (`twrp-16.0`)** for **POCO X8 Pro / Red
 
 If you already have a custom recovery installed, or immediately after flashing any ROM / OTA / custom kernel:
 
-1. Flash `YARP-twrp16-klee-<ver>-universal-installer.zip` in recovery.
+1. Flash `YARP-twrp16-klee-<ver>-universal-installer.zip` in recovery. The installer patches both `vendor_boot_a` and `vendor_boot_b`, each from that slot's own image.
 2. Reboot to recovery or system.
+
+When an A/B `payload.bin` ROM is installed or sideloaded from YARP, recovery repacks the inactive slot's new `vendor_boot` automatically and prints `YARP auto-patched to slot _a` or `YARP auto-patched to slot _b`.
 
 ### Option 2: Universal PC Patcher (Any ROM / Future OTA from PC)
 

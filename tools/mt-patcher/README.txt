@@ -16,7 +16,12 @@ English
 1. Extract this entire ZIP into a folder on internal storage.
 2. Optional: copy your ROM's stock vendor_boot.img into that folder.
    If there is no vendor_boot.img there, the script dumps the vendor_boot of
-   the currently active slot and saves it as vendor_boot_stock_backup.img.
+   the currently booted slot. Choose another slot with:
+     sh patch-vendor-boot.sh --slot a
+     sh patch-vendor-boot.sh --slot b
+     sh patch-vendor-boot.sh --slot inactive
+     sh patch-vendor-boot.sh --slot both
+   --slot both writes vendor_boot_YARP_a.img and vendor_boot_YARP_b.img.
 3. In MT Manager, tap patch-vendor-boot.sh, choose Execute, and tick
    "Execute as root".
 4. When it finishes, vendor_boot_YARP.img is saved next to the script

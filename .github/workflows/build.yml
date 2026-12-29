@@ -95,6 +95,8 @@ jobs:
             src/device/xiaomi/klee/recovery/root/system/bin/load-touch.sh \
             src/device/xiaomi/klee/recovery/root/system/bin/prepare-crypto.sh \
             src/device/xiaomi/klee/recovery/root/system/bin/setup-yarp-dir.sh \
+            src/device/xiaomi/klee/recovery/root/system/bin/map-preloader.sh \
+            src/device/xiaomi/klee/recovery/root/system/bin/yarp-preserve-vb.sh \
             src/device/xiaomi/klee/recovery/root/system/bin/mtk_plpath_utils \
             src/device/xiaomi/klee/recovery/root/system/bin/tee-supplicant \
             src/device/xiaomi/klee/recovery/root/system/bin/android.hardware.weaver-service.nxp \
@@ -104,7 +106,9 @@ jobs:
             src/device/xiaomi/klee/tools/build-universal-installer.sh \
             src/device/xiaomi/klee/tools/build-pc-patcher.sh \
             src/device/xiaomi/klee/tools/build-autoflash-zip.sh \
+            src/device/xiaomi/klee/tools/build-mt-patcher.sh \
             src/device/xiaomi/klee/tools/pc-patcher/patch-vendor-boot.sh \
+            src/device/xiaomi/klee/tools/mt-patcher/patch-vendor-boot.sh \
             src/device/xiaomi/klee/tools/installer/update-binary \
             src/device/xiaomi/klee/tools/autoflash/update-binary \
             src/device/xiaomi/klee/tools/inject-into-stock-vendor-boot.py
@@ -136,8 +140,11 @@ jobs:
           sh -n src/device/xiaomi/klee/recovery/root/system/bin/load-touch.sh
           sh -n src/device/xiaomi/klee/recovery/root/system/bin/prepare-crypto.sh
           sh -n src/device/xiaomi/klee/recovery/root/system/bin/setup-yarp-dir.sh
+          sh -n src/device/xiaomi/klee/recovery/root/system/bin/map-preloader.sh
+          sh -n src/device/xiaomi/klee/recovery/root/system/bin/yarp-preserve-vb.sh
           sh -n src/device/xiaomi/klee/tools/installer/update-binary
           sh -n src/device/xiaomi/klee/tools/autoflash/update-binary
+          sh -n src/device/xiaomi/klee/tools/mt-patcher/patch-vendor-boot.sh
           bash src/device/xiaomi/klee/tools/build-autoflash-zip.sh
           python3 -m py_compile src/device/xiaomi/klee/tools/inject-into-stock-vendor-boot.py
           pf="$(mktemp -d)"
@@ -227,6 +234,9 @@ jobs:
               outs.append(open(out_vb, "rb").read())
           assert outs[0] == outs[1] == outs[2], "GZIP and LZ4 repacked outputs differ!"
           assert len(outs[1]) == 67108864 and outs[1][-64:-60] == b"AVBf"
+          ext = os.path.join(pf, "extracted_rec.lz4")
+          subprocess.run([os.path.join(pf, "repack_host"), "--extract-recovery", os.path.join(pf, "out_lz4.img"), ext], check=True)
+          assert open(ext, "rb").read() == dummy_rec
           # Verify mi_product entries are inserted AVB-free ahead of mi_ext and repack is idempotent
           repack2 = os.path.join(pf, "out_idempotent.img")
           subprocess.run([os.path.join(pf, "repack_host"), os.path.join(pf, "out_lz4.img"), os.path.join(pf, "dummy_rec.lz4"), repack2], check=True)
@@ -288,6 +298,10 @@ jobs:
           fi
           if ! grep -q 'ro.twrp.maintainer' bootable/recovery/gui2/shell/splash.cpp; then
             git -C bootable/recovery apply "$PWD/device/xiaomi/klee/patches/bootable_recovery/0002-gui2-splash-show-maintainer.patch"
+          fi
+          if ! grep -q 'yarp-preserve-vb.sh' bootable/recovery/twrpinstall/twinstall.cpp; then
+            git -C bootable/recovery apply --check "$PWD/device/xiaomi/klee/patches/bootable_recovery/0003-preserve-yarp-after-ab-ota.patch"
+            git -C bootable/recovery apply "$PWD/device/xiaomi/klee/patches/bootable_recovery/0003-preserve-yarp-after-ab-ota.patch"
           fi
           rm -rf .repo
           df -h .

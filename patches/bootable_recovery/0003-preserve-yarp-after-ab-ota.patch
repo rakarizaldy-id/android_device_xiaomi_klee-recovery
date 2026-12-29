@@ -1,0 +1,44 @@
+From: POCO X8 Pro YARP Tree <klee-yarp@local>
+Subject: [PATCH] twinstall: preserve YARP vendor_boot after A/B OTA
+
+After a successful A/B payload install, repack the inactive slot's newly
+written vendor_boot with yarp-preserve-vb.sh so the new ROM keeps its own
+platform ramdisk and DTB while YARP recovery is injected again.
+
+---
+ twrpinstall/twinstall.cpp | 23 +++++++++++++++++++++--
+ 1 file changed, 21 insertions(+), 2 deletions(-)
+
+--- a/twrpinstall/twinstall.cpp
++++ b/twrpinstall/twinstall.cpp
+@@ -327,10 +327,29 @@
+ 				}
+ 				gui2_console::warning("flash_ab_reboot");
+ 				DataManager::GetValue(TW_AUTO_REFLASHTWRP_VAR, reflashtwrp);
+-				if (reflashtwrp) {
++				// Flash_Current_Twrp copies the running slot's whole vendor_boot.
++				// On klee that would put the old ROM's platform ramdisk/DTB onto the
++				// newly flashed slot. Prefer the device preserve script, which
++				// repacks the target slot's own vendor_boot and injects YARP.
++				if (reflashtwrp && access("/system/bin/yarp-preserve-vb.sh", X_OK) != 0) {
+ 					twrpRepacker repacker;
+ 					repacker.Flash_Current_Twrp();
+ 				}
++				if (access("/system/bin/yarp-preserve-vb.sh", X_OK) == 0) {
++					FILE* yarp_fp = popen("/system/bin/sh /system/bin/yarp-preserve-vb.sh --target-inactive 2>&1", "r");
++					if (!yarp_fp) {
++						gui_print("YARP auto-patch failed to start\n");
++					} else {
++						char yarp_line[256];
++						while (fgets(yarp_line, sizeof(yarp_line), yarp_fp) != NULL) {
++							gui_print("%s", yarp_line);
++						}
++						int yarp_rc = pclose(yarp_fp);
++						if (yarp_rc != 0) {
++							gui_print("YARP auto-patch did not complete; flash the universal installer before rebooting to recovery on the new slot.\n");
++						}
++					}
++				}
+ 			}
+ #else
+ 			gui2_console::log_error("no_ab_support");
