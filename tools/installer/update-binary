@@ -65,12 +65,15 @@ next_slot() {
     # boot_control reports the slot that will boot next. After an A/B OTA this
     # can differ from ro.boot.slot_suffix, which stays on the currently booted slot.
     if command -v bootctl >/dev/null 2>&1; then
-        case "$(bootctl get-current-slot 2>/dev/null)" in
+        idx="$(bootctl get-active-boot-slot 2>/dev/null)"
+        case "$idx" in
             0|1) ;;
+            *) idx="$(bootctl get-current-slot 2>/dev/null)" ;;
         esac
-        active="$(bootctl get-suffix "$(bootctl get-current-slot 2>/dev/null)" 2>/dev/null)"
-        active="$(normalize_slot "$active")"
-        [ -n "$active" ] && { printf '%s\n' "$active"; return; }
+        case "$idx" in
+            0) printf '%s\n' "_a"; return ;;
+            1) printf '%s\n' "_b"; return ;;
+        esac
     fi
     printf '%s\n' ""
 }
@@ -170,7 +173,13 @@ patch_slot() {
 
     MAGIC="$(dd if="$IN_IMG" bs=8 count=1 2>/dev/null)"
     if [ "$MAGIC" != "VNDRBOOT" ]; then
-        abort "$label has no VNDRBOOT header; refusing to skip a slot silently"
+        NONZERO="$(dd if="$IN_IMG" bs=4096 count=1 2>/dev/null | tr -d '\000' | wc -c | tr -dc '0-9')"
+        if [ "$slot" != "$BOOT_SLOT" ] && [ "$slot" != "$NEXT_SLOT" ] && [ "${NONZERO:-1}" = "0" ]; then
+            ui_print "  Skipping blank inactive slot $slot (no VNDRBOOT header)"
+            rm -f "$IN_IMG"
+            return 2
+        fi
+        abort "$label has no VNDRBOOT header; refusing to skip an active or non-blank slot"
     fi
 
     if [ -d /data/media/0 ] && [ -w /data/media/0 ]; then
@@ -214,18 +223,22 @@ patch_slot() {
 
     rm -f "$IN_IMG" "$OUT_IMG" "$LOG" "$VERIFY"
     ui_print "  Slot $slot: patched $label OK"
+    return 0
 }
 
 PATCHED=0
-patch_slot "_a" "$DEV_A"
-PATCHED=$((PATCHED + 1))
-patch_slot "_b" "$DEV_B"
-PATCHED=$((PATCHED + 1))
+if patch_slot "_a" "$DEV_A"; then
+    PATCHED=$((PATCHED + 1))
+fi
+if patch_slot "_b" "$DEV_B"; then
+    PATCHED=$((PATCHED + 1))
+fi
+[ "$PATCHED" -gt 0 ] || abort "No valid vendor_boot slot was patched"
 
 rm -rf "$WORK"
 ui_print "========================================="
 ui_print "  Done! Patched $PATCHED vendor_boot slot(s)."
-ui_print "  Slot _a and slot _b each kept their own platform ramdisk and DTB."
+ui_print "  Each patched slot kept its own platform ramdisk and DTB."
 ui_print "  You can now reboot to system or recovery."
 ui_print "========================================="
 exit 0
