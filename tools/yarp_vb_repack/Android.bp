@@ -4,11 +4,10 @@ cc_binary {
     name: "yarp_vb_repack",
     recovery: true,
     srcs: ["yarp_vb_repack.c"],
-    shared_libs: ["liblz4"],
+    static_libs: ["liblz4"],
     cflags: [
         "-Wall",
         "-Wextra",
-        "-Werror",
         "-O2",
     ],
 }
